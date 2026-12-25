@@ -2,7 +2,7 @@
 /**
  * Plugin Name: SmartSite Mail Form
  * Description: Contact form, SMTP sending (Gmail app password or your own domain mailbox) and claim invitations for unclaimed directory listings. Shortcode: [smartsite_form]
- * Version: 1.1.0
+ * Version: 1.1.1
  * Author: SmartSite
  * Author URI: https://smartsite.ie
  * License: GPL-2.0-or-later
@@ -13,7 +13,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SSM_VERSION', '1.1.0' );
+define( 'SSM_VERSION', '1.1.1' );
 define( 'SSM_OPT', 'ssm_settings' );
 define( 'SSM_LOG', 'ssm_messages' );
 
@@ -221,6 +221,7 @@ function ssm_admin_page() {
 		<nav class="nav-tab-wrapper">
 			<a class="nav-tab <?php echo 'settings' === $tab ? 'nav-tab-active' : ''; ?>" href="<?php echo esc_url( admin_url( 'options-general.php?page=smartsite-mail' ) ); ?>">Settings</a>
 			<a class="nav-tab <?php echo 'messages' === $tab ? 'nav-tab-active' : ''; ?>" href="<?php echo esc_url( admin_url( 'options-general.php?page=smartsite-mail&tab=messages' ) ); ?>">Messages</a>
+			<a class="nav-tab" href="<?php echo esc_url( admin_url( 'options-general.php?page=ssm-claims' ) ); ?>">Claim invitations</a>
 		</nav>
 		<?php if ( 'saved' === $st ) : ?>
 			<div class="notice notice-success"><p>Settings saved.</p></div>

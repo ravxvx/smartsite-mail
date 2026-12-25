@@ -450,7 +450,7 @@ function ssm_claim_admin_page() {
 	$c      = ssm_claim_get();
 	$msg    = sanitize_key( $_GET['msg'] ?? '' ); // phpcs:ignore
 	$base   = admin_url( 'options-general.php?page=ssm-claims' );
-	echo '<div class="wrap"><h1>Claim invitations</h1>';
+	echo '<div class="wrap"><h1>SmartSite Mail</h1><nav class="nav-tab-wrapper"><a class="nav-tab" href="' . esc_url( admin_url( 'options-general.php?page=smartsite-mail' ) ) . '">Settings</a><a class="nav-tab" href="' . esc_url( admin_url( 'options-general.php?page=smartsite-mail&tab=messages' ) ) . '">Messages</a><a class="nav-tab nav-tab-active" href="' . esc_url( $base ) . '">Claim invitations</a></nav>';
 	if ( ! $st['smtp_ready'] ) {
 		echo '<div class="notice notice-warning"><p>SmartSite Mail is not set up yet. Add your mailbox and app password in <a href="' . esc_url( admin_url( 'options-general.php?page=smartsite-mail' ) ) . '">Settings → SmartSite Mail</a> before sending.</p></div>';
 	}
