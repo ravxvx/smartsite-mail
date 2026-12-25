@@ -642,6 +642,29 @@ add_action( 'wp_abilities_api_init', function () {
 			'permission_callback' => $perm,
 			'meta'                => $meta( false ),
 		) );
+		wp_register_ability( 'smartsite-mail/claim-settings', array(
+			'label'               => 'Claim invitations: update footer address or logo',
+			'description'         => 'Updates the footer postal address and/or the logo URL used in claim invitations. Only the fields given are changed. Sends nothing.',
+			'category'            => 'smartsite-mail',
+			'input_schema'        => array( 'type' => 'object', 'properties' => array(
+				'address' => array( 'type' => 'string' ),
+				'logo'    => array( 'type' => 'string' ),
+			) ),
+			'execute_callback'    => function ( $in ) {
+				$c = (array) get_option( SSM_CLAIM_OPT, array() );
+				if ( isset( $in['address'] ) ) {
+					$c['address'] = sanitize_text_field( $in['address'] );
+				}
+				if ( isset( $in['logo'] ) ) {
+					$c['logo'] = esc_url_raw( $in['logo'] );
+				}
+				update_option( SSM_CLAIM_OPT, $c, false );
+				$n = ssm_claim_get();
+				return array( 'address' => $n['address'], 'logo' => $n['logo'], 'logo_used' => ssm_claim_logo_url() );
+			},
+			'permission_callback' => $perm,
+			'meta'                => $meta( false ),
+		) );
 		wp_register_ability( 'smartsite-mail/claim-preview', array(
 			'label'               => 'Claim invitations: preview one email',
 			'description'         => 'Returns the recipient, subject and plain-text body that would be sent for one listing. Sends nothing.',
