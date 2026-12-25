@@ -38,8 +38,31 @@ function ssm_claim_defaults() {
 			. "If you would rather not be listed, tell us here and we will remove it: {remove_url}\n\n"
 			. "Kind regards,\n{sender}",
 		'address' => '',
+		'logo'    => '',
 		'limit'   => 20,
 	);
+}
+
+function ssm_claim_logo_url() {
+	$c = (array) get_option( SSM_CLAIM_OPT, array() );
+	if ( ! empty( $c['logo'] ) ) {
+		return $c['logo'];
+	}
+	if ( function_exists( 'buddyboss_theme_get_option' ) ) {
+		$bb = buddyboss_theme_get_option( 'logo' );
+		if ( is_array( $bb ) && ! empty( $bb['id'] ) && ( $u = wp_get_attachment_image_url( (int) $bb['id'], 'medium_large' ) ) ) {
+			return $u;
+		}
+		if ( is_array( $bb ) && ! empty( $bb['url'] ) ) {
+			return $bb['url'];
+		}
+	}
+	$id = (int) get_theme_mod( 'custom_logo' );
+	if ( $id && ( $u = wp_get_attachment_image_url( $id, 'medium' ) ) ) {
+		return $u;
+	}
+	$u = get_site_icon_url( 192 );
+	return $u ? $u : '';
 }
 
 function ssm_claim_get() {
@@ -172,13 +195,33 @@ function ssm_claim_links( $id ) {
 	);
 }
 
+/** Town from a location like "Charles Street, Bath, UK" or "Mission Hills, San Diego, California, USA". */
+function ssm_claim_town( $location ) {
+	$parts = array_values( array_filter( array_map( 'trim', explode( ',', (string) $location ) ) ) );
+	if ( ! $parts ) {
+		return 'your area';
+	}
+	$countries = array( 'uk', 'united kingdom', 'england', 'scotland', 'wales', 'northern ireland', 'ireland', 'usa', 'united states', 'us', 'canada', 'malta', 'gibraltar', 'isle of man', 'jersey', 'guernsey' );
+	$state     = false;
+	while ( count( $parts ) > 1 && in_array( strtolower( end( $parts ) ), $countries, true ) ) {
+		$c = strtolower( array_pop( $parts ) );
+		if ( in_array( $c, array( 'usa', 'united states', 'us', 'canada' ), true ) ) {
+			$state = true;
+		}
+	}
+	if ( $state && count( $parts ) > 1 ) {
+		array_pop( $parts );
+	}
+	return end( $parts );
+}
+
 function ssm_claim_render( $id ) {
 	$c    = ssm_claim_get();
 	$s    = ssm_get();
 	$row  = ssm_claim_row( $id );
 	$lnk  = ssm_claim_links( $id );
 	$cat  = $row['category'] ? strtolower( strtok( $row['category'], ',' ) ) : 'holistic wellbeing';
-	$loc  = $row['location'] ? trim( strtok( $row['location'], ',' ) ) : 'your area';
+	$loc  = ssm_claim_town( $row['location'] );
 	$send = $s['from_name'] ? $s['from_name'] : get_bloginfo( 'name' );
 	$map  = array(
 		'{business}'    => $row['name'],
@@ -210,8 +253,12 @@ function ssm_claim_render( $id ) {
 		. '<a href="' . esc_url( $lnk['unsub'] ) . '" style="color:#777">Unsubscribe</a> · '
 		. '<a href="' . esc_url( $lnk['remove'] ) . '" style="color:#777">Remove my listing</a>'
 		. ( $c['address'] ? '<br>' . esc_html( $c['address'] ) : '' ) . '</p>';
+	$logo = ssm_claim_logo_url();
+	$head = '<div style="text-align:center;margin:0 0 20px"><a href="' . esc_url( home_url( '/' ) ) . '" style="text-decoration:none;color:#3b2a6b;font-weight:700;font-size:20px">'
+		. ( $logo ? '<img src="' . esc_url( $logo ) . '" alt="' . esc_attr( get_bloginfo( 'name' ) ) . '" style="max-height:64px;max-width:220px;height:auto;border:0">' : esc_html( get_bloginfo( 'name' ) ) )
+		. '</a></div>';
 	$html = '<!DOCTYPE html><html><body style="margin:0;background:#f6f3fc;padding:24px 12px;font-family:Arial,Helvetica,sans-serif;color:#2f2a45;font-size:15px;line-height:1.6">'
-		. '<div style="max-width:560px;margin:0 auto;background:#fff;border-radius:14px;padding:28px 26px">' . $html_body . $footer . '</div></body></html>';
+		. '<div style="max-width:560px;margin:0 auto;background:#fff;border-radius:14px;padding:28px 26px">' . $head . $html_body . $footer . '</div></body></html>';
 
 	$plain = $text . "\n\nClaim: " . $lnk['claim'] . "\nUnsubscribe: " . $lnk['unsub'] . ( $c['address'] ? "\n" . $c['address'] : '' );
 	return array( 'to' => $row['email'], 'subject' => $subject, 'html' => $html, 'text' => $plain, 'links' => $lnk );
@@ -406,6 +453,15 @@ add_action( 'admin_menu', function () {
 	add_options_page( 'Claim invitations', 'Claim invitations', 'manage_options', 'ssm-claims', 'ssm_claim_admin_page' );
 } );
 
+// The page lives as a tab inside Settings > SmartSite Mail, so keep it out of the sidebar.
+add_action( 'admin_menu', function () {
+	remove_submenu_page( 'options-general.php', 'ssm-claims' );
+}, 99 );
+
+add_filter( 'submenu_file', function ( $file ) {
+	return ( isset( $_GET['page'] ) && 'ssm-claims' === $_GET['page'] ) ? 'smartsite-mail' : $file; // phpcs:ignore WordPress.Security.NonceVerification
+} );
+
 add_action( 'admin_post_ssm_claim_save', function () {
 	if ( ! current_user_can( 'manage_options' ) ) {
 		wp_die( 'Forbidden' );
@@ -420,6 +476,7 @@ add_action( 'admin_post_ssm_claim_save', function () {
 			'subject' => sanitize_text_field( $in['subject'] ?? '' ),
 			'body'    => sanitize_textarea_field( $in['body'] ?? '' ),
 			'address' => sanitize_text_field( $in['address'] ?? '' ),
+			'logo'    => esc_url_raw( $in['logo'] ?? '' ),
 			'limit'   => max( 1, min( 200, absint( $in['limit'] ?? 20 ) ) ),
 		), false );
 		wp_safe_redirect( add_query_arg( 'msg', 'settings', $back ) );
@@ -509,6 +566,7 @@ function ssm_claim_admin_page() {
 		. '<tr><th>Subject</th><td><input class="large-text" name="subject" value="' . esc_attr( $c['subject'] ) . '"></td></tr>'
 		. '<tr><th>Message</th><td><textarea class="large-text" rows="14" name="body">' . esc_textarea( $c['body'] ) . '</textarea><p class="description">Placeholders: {business} {site} {listing_url} {claim_url} {remove_url} {unsub_url} {category} {location} {sender}. A "Claim my free listing" button and an unsubscribe footer are added automatically.</p></td></tr>'
 		. '<tr><th>Footer address</th><td><input class="large-text" name="address" value="' . esc_attr( $c['address'] ) . '" placeholder="Business name, street, town, country"></td></tr>'
+		. '<tr><th>Logo URL</th><td><input class="large-text" name="logo" value="' . esc_attr( $c['logo'] ) . '" placeholder="Leave empty to use the site logo"><p class="description">Shown at the top of the invitation. Empty = site logo / site icon.</p></td></tr>'
 		. '<tr><th>Daily limit</th><td><input type="number" min="1" max="200" name="limit" value="' . (int) $c['limit'] . '"> emails per day</td></tr></table>'
 		. '<p><button class="button button-primary">Save template</button></p></form>';
 	if ( $data['items'] ) {
