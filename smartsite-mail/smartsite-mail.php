@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: SmartSite Mail Form
- * Description: Contact form + SMTP sending (Gmail app password or your own domain mailbox). No Google verification needed. Shortcode: [smartsite_form]
- * Version: 1.0.0
+ * Description: Contact form, SMTP sending (Gmail app password or your own domain mailbox) and claim invitations for unclaimed directory listings. Shortcode: [smartsite_form]
+ * Version: 1.1.0
  * Author: SmartSite
  * Author URI: https://smartsite.ie
  * License: GPL-2.0-or-later
@@ -13,7 +13,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SSM_VERSION', '1.0.0' );
+define( 'SSM_VERSION', '1.1.0' );
 define( 'SSM_OPT', 'ssm_settings' );
 define( 'SSM_LOG', 'ssm_messages' );
 
@@ -32,7 +32,7 @@ function ssm_defaults() {
 		'from_email' => '',
 		'from_name'  => get_bloginfo( 'name' ),
 		'to'         => get_option( 'admin_email' ),
-		'smtp_all'   => 1,         // route all wp_mail() through SMTP
+		'smtp_all'   => 0,         // 1 = route all site emails through SMTP too
 		'success'    => 'Thank you! Your message has been sent. We will get back to you soon.',
 		'consent'    => 'I agree that my details are used to reply to my enquiry.',
 	);
@@ -68,6 +68,22 @@ function ssm_ready() {
 	$s = ssm_get();
 	return $s['host'] && $s['user'] && $s['pass'];
 }
+
+// 1.1.0: SmartSite Mail sends its own emails (form, claim invitations) only;
+// normal site notifications keep using the site's usual mailer.
+add_action( 'init', function () {
+	if ( get_option( 'ssm_version' ) === SSM_VERSION ) {
+		return;
+	}
+	$s = get_option( SSM_OPT );
+	if ( is_array( $s ) && version_compare( (string) get_option( 'ssm_version', '1.0.0' ), '1.1.0', '<' ) ) {
+		$s['smtp_all'] = 0;
+		update_option( SSM_OPT, $s, false );
+	}
+	update_option( 'ssm_version', SSM_VERSION, false );
+} );
+
+require_once __DIR__ . '/includes/claims.php';
 
 /* ------------------------------------------------------------------ *
  * SMTP: hook PHPMailer
