@@ -488,9 +488,13 @@ add_action( 'admin_post_ssm_claim_save', function () {
 			ssm_claim_set_email( $id, $email, 'admin' );
 		}
 	}
+	if ( ! empty( $in['send'] ) && empty( $in['ids'] ) ) {
+		wp_safe_redirect( add_query_arg( 'msg', 'noselect', $back ) );
+		exit;
+	}
 	if ( ! empty( $in['send'] ) && ! empty( $in['ids'] ) ) {
 		$res = ssm_claim_send( (array) $in['ids'], array( 'resend' => ! empty( $in['resend'] ), 'via' => 'admin' ) );
-		set_transient( 'ssm_claim_last', $res, 600 );
+		set_transient( 'ssm_claim_last_' . get_current_user_id(), $res, 600 );
 		wp_safe_redirect( add_query_arg( 'msg', 'sent', $back ) );
 		exit;
 	}
@@ -514,12 +518,18 @@ function ssm_claim_admin_page() {
 	if ( ! $st['address_set'] ) {
 		echo '<div class="notice notice-info"><p>Add a postal or business address for the email footer (required for emails to US businesses).</p></div>';
 	}
-	if ( 'sent' === $msg && ( $res = get_transient( 'ssm_claim_last' ) ) ) {
-		echo '<div class="notice notice-success"><p>Sent: ' . (int) ( $res['sent'] ?? 0 ) . '. Left today: ' . (int) ( $res['left_today'] ?? 0 ) . '.</p><ul style="margin-left:18px;list-style:disc">';
+	if ( 'noselect' === $msg ) {
+		echo '<div class="notice notice-error" style="padding:12px 14px;font-size:15px"><p><strong>Nothing was sent.</strong> Tick the box next to at least one business first (tip: open the <em>Ready to send</em> filter).</p></div>';
+	} elseif ( 'sent' === $msg && ( $res = get_transient( 'ssm_claim_last_' . get_current_user_id() ) ) ) {
+		$n   = (int) ( $res['sent'] ?? 0 );
+		$cls = $n ? 'notice-success' : 'notice-warning';
+		echo '<div class="notice ' . $cls . '" style="padding:12px 14px;font-size:15px"><p><strong>' . ( $n ? 'Sent ' . $n . ' invitation' . ( 1 === $n ? '' : 's' ) . '.' : 'Nothing was sent.' ) . '</strong> Left today: ' . (int) ( $res['left_today'] ?? 0 ) . '.</p><ul style="margin-left:18px;list-style:disc">';
 		foreach ( (array) ( $res['results'] ?? array() ) as $r ) {
-			echo '<li>' . esc_html( ( $r['name'] ?? '#' . $r['id'] ) . ' – ' . $r['result'] ) . '</li>';
+			$ok = 'sent' === $r['result'];
+			echo '<li style="color:' . ( $ok ? '#1a7f37' : '#8a6100' ) . '">' . ( $ok ? '✓ ' : '• ' ) . esc_html( ( $r['name'] ?? '#' . $r['id'] ) . ' – ' . $r['result'] ) . '</li>';
 		}
 		echo '</ul></div>';
+		delete_transient( 'ssm_claim_last_' . get_current_user_id() );
 	} elseif ( $msg ) {
 		echo '<div class="notice notice-success"><p>Saved.</p></div>';
 	}
@@ -545,7 +555,7 @@ function ssm_claim_admin_page() {
 			. '<td>' . esc_html( $r['location'] ) . '</td>'
 			. '<td>' . ( $r['website'] ? '<a href="' . esc_url( $r['website'] ) . '" target="_blank" rel="noopener">site</a>' : '<a href="' . esc_url( 'https://www.google.com/search?q=' . rawurlencode( $r['name'] . ' ' . $r['location'] . ' email' ) ) . '" target="_blank" rel="noopener">search</a>' ) . '</td>'
 			. '<td><input type="email" name="email[' . (int) $r['id'] . ']" value="' . esc_attr( $r['email'] ) . '" style="width:100%" placeholder="info@…">' . ( $r['email_note'] && 'admin' !== $r['email_note'] ? '<br><small>' . esc_html( $r['email_note'] ) . '</small>' : '' ) . '</td>'
-			. '<td>' . esc_html( $status ) . '</td></tr>';
+			. '<td>' . ( 'sent' === $r['status'] ? '<span style="color:#1a7f37;font-weight:600">✓ ' . esc_html( $status ) . '</span>' : esc_html( $status ) ) . '</td></tr>';
 	}
 	if ( ! $data['items'] ) {
 		echo '<tr><td colspan="6">Nothing here.</td></tr>';
