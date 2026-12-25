@@ -91,7 +91,7 @@ function ssm_claim_row( $id ) {
 		'location'   => (string) get_post_meta( $id, '_awenly_location', true ),
 		'website'    => (string) get_post_meta( $id, '_awenly_website', true ),
 		'url'        => get_permalink( $post ),
-		'category'   => is_wp_error( $terms ) ? '' : implode( ', ', $terms ),
+		'category'   => is_wp_error( $terms ) ? '' : html_entity_decode( implode( ', ', $terms ), ENT_QUOTES ),
 		'email'      => (string) get_post_meta( $id, '_ssm_claim_email', true ),
 		'email_note' => (string) get_post_meta( $id, '_ssm_claim_email_note', true ),
 		'status'     => (string) get_post_meta( $id, '_ssm_claim_status', true ),
@@ -243,9 +243,6 @@ function ssm_claim_status() {
 		'left_today'     => max( 0, (int) $c['limit'] - ssm_claim_sent_today() ),
 		'address_set'    => '' !== trim( $c['address'] ),
 		'site_mail_smtp' => (bool) $s['smtp_all'],
-		'plugin_version' => SSM_VERSION,
-		'migrated'       => (string) get_option( 'ssm_version', '' ),
-		'saved_settings' => is_array( get_option( SSM_OPT ) ),
 		'counts'         => array(
 			'unclaimed' => ssm_claim_query( array( 'per_page' => 1 ) )['total'],
 			'ready'     => ssm_claim_query( array( 'filter' => 'ready', 'per_page' => 1 ) )['total'],
