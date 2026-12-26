@@ -445,6 +445,216 @@ function ssm_claim_handle_link( $one_click = false ) {
 	}
 }
 
+
+
+/* ------------------------------------------------------------------ *
+ * Google Business Finder
+ * ------------------------------------------------------------------ */
+
+function ssm_business_find_email( $url ) {
+	$url = esc_url_raw( $url );
+	if ( ! $url || ! wp_http_validate_url( $url ) ) {
+		return '';
+	}
+	$host = wp_parse_url( $url, PHP_URL_HOST );
+	if ( ! $host ) {
+		return '';
+	}
+	$urls = array( $url, trailingslashit( $url ) . 'contact/', trailingslashit( $url ) . 'contact-us/', trailingslashit( $url ) . 'about/' );
+	foreach ( array_unique( $urls ) as $candidate ) {
+		$res = wp_safe_remote_get( $candidate, array( 'timeout' => 8, 'redirection' => 3, 'limit_response_size' => 1048576, 'user-agent' => 'SmartSiteMail/1.2; ' . home_url( '/' ) ) );
+		if ( is_wp_error( $res ) || 200 !== (int) wp_remote_retrieve_response_code( $res ) ) {
+			continue;
+		}
+		$html = (string) wp_remote_retrieve_body( $res );
+		if ( preg_match_all( '/(?:mailto:)?([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})/i', $html, $matches ) ) {
+			foreach ( $matches[1] as $email ) {
+				$email = sanitize_email( html_entity_decode( $email, ENT_QUOTES ) );
+				if ( is_email( $email ) && ! preg_match( '/^(noreply|no-reply|donotreply|example)@/i', $email ) ) {
+					return $email;
+				}
+			}
+		}
+	}
+	return '';
+}
+
+function ssm_business_search_google( $query, $api_key ) {
+	$response = wp_remote_post( 'https://places.googleapis.com/v1/places:searchText', array(
+		'timeout' => 25,
+		'headers' => array(
+			'Content-Type' => 'application/json',
+			'X-Goog-Api-Key' => $api_key,
+			'X-Goog-FieldMask' => 'places.id,places.displayName,places.formattedAddress,places.websiteUri,places.nationalPhoneNumber,places.googleMapsUri',
+		),
+		'body' => wp_json_encode( array( 'textQuery' => $query, 'pageSize' => 20 ) ),
+	) );
+	if ( is_wp_error( $response ) ) {
+		return $response;
+	}
+	$code = (int) wp_remote_retrieve_response_code( $response );
+	$data = json_decode( wp_remote_retrieve_body( $response ), true );
+	if ( $code < 200 || $code >= 300 ) {
+		$message = isset( $data['error']['message'] ) ? $data['error']['message'] : 'Google Places API error (HTTP ' . $code . ').';
+		return new WP_Error( 'ssm_google_api', $message );
+	}
+	$items = array();
+	foreach ( (array) ( $data['places'] ?? array() ) as $place ) {
+		$name = sanitize_text_field( $place['displayName']['text'] ?? '' );
+		$site = esc_url_raw( $place['websiteUri'] ?? '' );
+		if ( ! $name ) {
+			continue;
+		}
+		$items[] = array(
+			'place_id' => sanitize_text_field( $place['id'] ?? '' ),
+			'name' => $name,
+			'location' => sanitize_text_field( $place['formattedAddress'] ?? '' ),
+			'website' => $site,
+			'phone' => sanitize_text_field( $place['nationalPhoneNumber'] ?? '' ),
+			'maps' => esc_url_raw( $place['googleMapsUri'] ?? '' ),
+			'email' => $site ? ssm_business_find_email( $site ) : '',
+		);
+	}
+	return $items;
+}
+
+add_action( 'admin_post_ssm_business_search', function () {
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_die( 'Forbidden' );
+	}
+	check_admin_referer( 'ssm_business_search' );
+	$category = sanitize_text_field( wp_unslash( $_POST['category'] ?? '' ) );
+	$location = sanitize_text_field( wp_unslash( $_POST['location'] ?? '' ) );
+	$key = trim( (string) ( wp_unslash( $_POST['google_api_key'] ?? '' ) ) );
+	$settings = (array) get_option( SSM_CLAIM_OPT, array() );
+	if ( $key ) {
+		$settings['google_api_key'] = $key;
+		update_option( SSM_CLAIM_OPT, $settings, false );
+	} else {
+		$key = (string) ( $settings['google_api_key'] ?? '' );
+	}
+	$back = admin_url( 'options-general.php?page=ssm-claims&tab=find' );
+	if ( ! $category || ! $location || ! $key ) {
+		wp_safe_redirect( add_query_arg( 'find_msg', 'missing', $back ) );
+		exit;
+	}
+	$results = ssm_business_search_google( $category . ' in ' . $location, $key );
+	if ( is_wp_error( $results ) ) {
+		set_transient( 'ssm_business_error_' . get_current_user_id(), $results->get_error_message(), 300 );
+		wp_safe_redirect( add_query_arg( 'find_msg', 'error', $back ) );
+		exit;
+	}
+	set_transient( 'ssm_business_results_' . get_current_user_id(), array(
+		'category' => $category,
+		'location' => $location,
+		'items' => $results,
+	), 15 * MINUTE_IN_SECONDS );
+	wp_safe_redirect( add_query_arg( 'find_msg', 'found', $back ) );
+	exit;
+} );
+
+add_action( 'admin_post_ssm_business_import', function () {
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_die( 'Forbidden' );
+	}
+	check_admin_referer( 'ssm_business_import' );
+	$payload = get_transient( 'ssm_business_results_' . get_current_user_id() );
+	$selected = array_map( 'absint', (array) ( $_POST['businesses'] ?? array() ) );
+	$custom_category = sanitize_text_field( wp_unslash( $_POST['custom_category'] ?? '' ) );
+	$category = $custom_category ? $custom_category : sanitize_text_field( $payload['category'] ?? '' );
+	$back = admin_url( 'options-general.php?page=ssm-claims&tab=find' );
+	if ( ! $payload || ! $selected || ! $category ) {
+		wp_safe_redirect( add_query_arg( 'find_msg', 'noselect', $back ) );
+		exit;
+	}
+	$term = term_exists( $category, 'awenly_specialty' );
+	if ( ! $term ) {
+		$term = wp_insert_term( $category, 'awenly_specialty' );
+	}
+	$term_id = is_array( $term ) ? (int) $term['term_id'] : ( is_int( $term ) ? $term : 0 );
+	$created = 0;
+	$duplicates = 0;
+	foreach ( $selected as $index ) {
+		if ( ! isset( $payload['items'][ $index ] ) ) {
+			continue;
+		}
+		$item = $payload['items'][ $index ];
+		$name = sanitize_text_field( $item['name'] ?? '' );
+		$website = esc_url_raw( $item['website'] ?? '' );
+		$place_id = sanitize_text_field( $item['place_id'] ?? '' );
+		if ( ! $name ) {
+			continue;
+		}
+		$duplicate = false;
+		if ( $website ) {
+			$existing = get_posts( array( 'post_type' => ssm_claim_post_type(), 'post_status' => 'any', 'numberposts' => 1, 'meta_key' => '_awenly_website', 'meta_value' => $website, 'fields' => 'ids' ) );
+			$duplicate = ! empty( $existing );
+		}
+		if ( ! $duplicate ) {
+			$existing = get_posts( array( 'post_type' => ssm_claim_post_type(), 'post_status' => 'any', 'title' => $name, 'numberposts' => 1, 'fields' => 'ids' ) );
+			$duplicate = ! empty( $existing );
+		}
+		if ( $duplicate ) {
+			$duplicates++;
+			continue;
+		}
+		$id = wp_insert_post( array(
+			'post_type' => ssm_claim_post_type(),
+			'post_status' => 'publish',
+			'post_title' => $name,
+		), true );
+		if ( is_wp_error( $id ) ) {
+			continue;
+		}
+		update_post_meta( $id, '_awd_unclaimed', 1 );
+		update_post_meta( $id, '_awenly_location', sanitize_text_field( $item['location'] ?? '' ) );
+		update_post_meta( $id, '_awenly_website', $website );
+		update_post_meta( $id, '_ssm_claim_email', sanitize_email( $item['email'] ?? '' ) );
+		update_post_meta( $id, '_ssm_claim_email_note', ! empty( $item['email'] ) ? 'Found on business website' : '' );
+		update_post_meta( $id, '_ssm_google_place_id', $place_id );
+		if ( $term_id ) {
+			wp_set_object_terms( $id, array( $term_id ), 'awenly_specialty', false );
+		}
+		$created++;
+	}
+	delete_transient( 'ssm_business_results_' . get_current_user_id() );
+	wp_safe_redirect( add_query_arg( array( 'find_msg' => 'imported', 'created' => $created, 'duplicates' => $duplicates ), $back ) );
+	exit;
+} );
+
+function ssm_business_finder_page() {
+	$c = ssm_claim_get();
+	$payload = get_transient( 'ssm_business_results_' . get_current_user_id() );
+	$msg = sanitize_key( $_GET['find_msg'] ?? '' ); // phpcs:ignore
+	echo '<div class="wrap"><h1>Find Businesses</h1><p>Search Google Maps for businesses by category and location. The finder checks public business websites for a published contact email. Results are not emailed automatically.</p>';
+	if ( 'missing' === $msg ) {
+		echo '<div class="notice notice-error"><p>Enter a category, location and Google Places API key.</p></div>';
+	} elseif ( 'error' === $msg ) {
+		echo '<div class="notice notice-error"><p>' . esc_html( get_transient( 'ssm_business_error_' . get_current_user_id() ) ?: 'Google search failed.' ) . '</p></div>';
+	} elseif ( 'found' === $msg ) {
+		echo '<div class="notice notice-success"><p>Search complete. Review the businesses below and select the ones to import.</p></div>';
+	} elseif ( 'imported' === $msg ) {
+		echo '<div class="notice notice-success"><p>Imported ' . absint( $_GET['created'] ?? 0 ) . ' businesses. Skipped duplicates: ' . absint( $_GET['duplicates'] ?? 0 ) . '.</p></div>';
+	} elseif ( 'noselect' === $msg ) {
+		echo '<div class="notice notice-warning"><p>Select at least one business and enter a category.</p></div>';
+	}
+	echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="max-width:760px;background:#fff;border:1px solid #dcdcde;padding:18px;margin:18px 0">';
+	wp_nonce_field( 'ssm_business_search' );
+	echo '<input type="hidden" name="action" value="ssm_business_search"><table class="form-table"><tr><th><label for="ssm-category">Business category</label></th><td><input id="ssm-category" name="category" class="regular-text" required placeholder="e.g. Reiki practitioners"></td></tr><tr><th><label for="ssm-location">Location</label></th><td><input id="ssm-location" name="location" class="regular-text" required placeholder="e.g. Galway, Ireland"></td></tr><tr><th><label for="ssm-google-key">Google Places API key</label></th><td><input id="ssm-google-key" type="password" name="google_api_key" class="regular-text" value="' . esc_attr( $c['google_api_key'] ?? '' ) . '" autocomplete="new-password"><p class="description">Requires Google Places API (New) enabled in a Google Cloud project with billing. The key is saved in WordPress settings.</p></td></tr></table><p><button class="button button-primary">Search businesses</button></p></form>';
+	if ( $payload && ! empty( $payload['items'] ) ) {
+		echo '<h2>Search results (' . count( $payload['items'] ) . ')</h2><form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		wp_nonce_field( 'ssm_business_import' );
+		echo '<input type="hidden" name="action" value="ssm_business_import"><p>Category for imported listings: <input name="custom_category" value="' . esc_attr( $payload['category'] ) . '" class="regular-text"> <span class="description">Edit this to create/use a different directory category.</span></p><table class="widefat striped"><thead><tr><td><input type="checkbox" onclick="document.querySelectorAll(\'.ssm-business-cb\').forEach(function(c){c.checked=this.checked}.bind(this))"></td><th>Business</th><th>Location</th><th>Website</th><th>Email found</th></tr></thead><tbody>';
+		foreach ( $payload['items'] as $i => $item ) {
+			echo '<tr><td><input class="ssm-business-cb" type="checkbox" name="businesses[]" value="' . (int) $i . '"></td><td>' . esc_html( $item['name'] ) . '</td><td>' . esc_html( $item['location'] ) . '</td><td>' . ( $item['website'] ? '<a href="' . esc_url( $item['website'] ) . '" target="_blank" rel="noopener">Website</a>' : '—' ) . '</td><td>' . ( $item['email'] ? '<a href="mailto:' . esc_attr( $item['email'] ) . '">' . esc_html( $item['email'] ) . '</a>' : '<span style="color:#996b00">Not found</span>' ) . '</td></tr>';
+		}
+		echo '</tbody></table><p><button class="button button-primary">Import selected into Claim invitations</button></p></form>';
+	} elseif ( $payload ) {
+		echo '<p>No businesses were returned. Try a broader category or nearby location.</p>';
+	}
+	echo '</div>';
+}
+
 /* ------------------------------------------------------------------ *
  * Admin screen
  * ------------------------------------------------------------------ */
@@ -511,7 +721,8 @@ function ssm_claim_admin_page() {
 	$c      = ssm_claim_get();
 	$msg    = sanitize_key( $_GET['msg'] ?? '' ); // phpcs:ignore
 	$base   = admin_url( 'options-general.php?page=ssm-claims' );
-	echo '<div class="wrap"><h1>SmartSite Mail</h1><nav class="nav-tab-wrapper"><a class="nav-tab" href="' . esc_url( admin_url( 'options-general.php?page=smartsite-mail' ) ) . '">Settings</a><a class="nav-tab" href="' . esc_url( admin_url( 'options-general.php?page=smartsite-mail&tab=messages' ) ) . '">Messages</a><a class="nav-tab nav-tab-active" href="' . esc_url( $base ) . '">Claim invitations</a></nav>';
+	if ( isset( $_GET['tab'] ) && 'find' === sanitize_key( $_GET['tab'] ) ) { ssm_business_finder_page(); return; } // phpcs:ignore
+	echo '<div class="wrap"><h1>SmartSite Mail</h1><nav class="nav-tab-wrapper"><a class="nav-tab" href="' . esc_url( admin_url( 'options-general.php?page=smartsite-mail' ) ) . '">Settings</a><a class="nav-tab" href="' . esc_url( admin_url( 'options-general.php?page=smartsite-mail&tab=messages' ) ) . '">Messages</a><a class="nav-tab nav-tab-active" href="' . esc_url( $base ) . '">Claim invitations</a><a class="nav-tab" href="' . esc_url( add_query_arg( 'tab', 'find', $base ) ) . '">Find Businesses</a></nav>';
 	if ( ! $st['smtp_ready'] ) {
 		echo '<div class="notice notice-warning"><p>SmartSite Mail is not set up yet. Add your mailbox and app password in <a href="' . esc_url( admin_url( 'options-general.php?page=smartsite-mail' ) ) . '">Settings → SmartSite Mail</a> before sending.</p></div>';
 	}
