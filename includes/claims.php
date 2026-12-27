@@ -471,7 +471,7 @@ function ssm_business_is_consent_country( $location ) {
 
 /** True for role addresses such as info@, hello@, bookings@. */
 function ssm_business_is_generic_local( $local ) {
-	return (bool) preg_match( '/^(info|hello|hi|enquiries|enquiry|inquiries|inquiry|contact|contactus|studio|bookings?|appointments?|admin|office|reception|team|mail|welcome|frontdesk|clinic|centre|center|support|care|therapies|wellness|wellbeing|yoga|members|events|retreats?|general)([._-].*)?$/i', $local );
+	return (bool) preg_match( '/^(info|hello|hi|enquiries|enquiry|inquiries|inquiry|contact|contactus|studio|bookings?|appointments?|admin|office|reception|team|mail|welcome|frontdesk|clinic|centre|center|support|care|therapies|wellness|wellbeing|yoga|members|events|retreats?|general|namaste|smile|love|peace|connect|book|enquire|sessions|classes|hq|shop|accounts|studios)([._-].*)?$/i', $local );
 }
 
 /** Decodes Cloudflare email protection (data-cfemail / #hex). */
@@ -494,7 +494,7 @@ function ssm_business_cf_decode( $hex ) {
  * Generic role addresses on the business's own domain win, then other
  * addresses on that domain, then free-mail addresses (gmail etc.).
  */
-function ssm_business_find_email( $url, $deadline = 0 ) {
+function ssm_business_find_email( $url, $deadline = 0, $business_name = '' ) {
 	$none = array( 'email' => '', 'kind' => '', 'source' => '', 'all' => array() );
 	$url  = esc_url_raw( $url );
 	if ( ! $url || ! wp_http_validate_url( $url ) ) {
@@ -505,6 +505,20 @@ function ssm_business_find_email( $url, $deadline = 0 ) {
 		return $none;
 	}
 	$site_domain = preg_replace( '/^www\./', '', $host );
+	// Link pages, social networks and booking platforms are not the business's own domain.
+	$platforms = '/(^|\.)(linktr\.ee|linktree\.com|facebook\.com|fb\.com|instagram\.com|tiktok\.com|youtube\.com|linkedin\.com|twitter\.com|x\.com|google\.com|business\.site|baluu\.co\.uk|baluu\.com|fresha\.com|treatwell\.co\.uk|treatwell\.ie|booksy\.com|setmore\.com|calendly\.com|janeapp\.com|janeapp\.co\.uk|mindbodyonline\.com|momence\.com|wellnessliving\.com|eventbrite\.[a-z.]+|bark\.com|whatclinic\.com|carrd\.co|beacons\.ai|bio\.link|squarespace\.com|wixsite\.com|wix\.com|wordpress\.com|godaddysites\.com|square\.site)$/i';
+	if ( preg_match( $platforms, $site_domain ) ) {
+		$site_domain = '#none#';
+	}
+	// Distinctive words of the business name / domain, to recognise free-mail
+	// addresses named after the business (e.g. collectivecork@gmail.com).
+	$common = array( 'healing', 'therapy', 'therapies', 'holistic', 'wellness', 'wellbeing', 'massage', 'studio', 'centre', 'center', 'clinic', 'yoga', 'reiki', 'pilates', 'health', 'natural', 'meditation', 'acupuncture', 'school', 'space', 'ireland', 'irish', 'london', 'dublin', 'cork', 'with', 'the', 'and' );
+	$tokens = array();
+	foreach ( preg_split( '/[^a-z0-9]+/', strtolower( remove_accents( $business_name ) . ' ' . ( '#none#' === $site_domain ? '' : preg_replace( '/\.[a-z.]+$/', '', $site_domain ) ) ) ) as $w ) {
+		if ( strlen( $w ) >= 5 && ! in_array( $w, $common, true ) ) {
+			$tokens[] = $w;
+		}
+	}
 	$scheme      = wp_parse_url( $url, PHP_URL_SCHEME ) ?: 'https';
 	$root        = $scheme . '://' . $host;
 	$urls        = array_values( array_unique( array(
@@ -583,12 +597,20 @@ function ssm_business_find_email( $url, $deadline = 0 ) {
 			}
 			$email = strtolower( $email );
 			list( $local, $domain ) = explode( '@', $email );
-			if ( in_array( $domain, $placeholder_domains, true ) || preg_match( $placeholder_local, $local ) || preg_match( '/\.(png|jpe?g|gif|webp|svg)$/', $domain ) ) {
+			if ( in_array( $domain, $placeholder_domains, true ) || preg_match( $placeholder_local, $local ) || preg_match( '/\.(png|jpe?g|gif|webp|svg)$/', $domain ) || preg_match( $platforms, $domain ) ) {
 				continue;
 			}
 			$own     = ( $domain === $site_domain || substr( $domain, -strlen( '.' . $site_domain ) ) === '.' . $site_domain );
 			$generic = ssm_business_is_generic_local( $local );
 			$free    = (bool) preg_match( $free_mail, $domain );
+			if ( $free && ! $generic ) {
+				foreach ( $tokens as $t ) {
+					if ( false !== strpos( $local, $t ) ) {
+						$generic = true; // Free-mail address named after the business.
+						break;
+					}
+				}
+			}
 			// Sister domain: same name, other ending (shop.co.uk / shop.com).
 			$label  = function ( $d ) {
 				$p = explode( '.', preg_replace( '/\.(co|org|com|net|ac|gov)\.[a-z]{2}$/', '.x', $d ) );
@@ -678,7 +700,7 @@ function ssm_business_search_google( $query, $api_key, $max = 20, $opts = array(
 		$place_id    = sanitize_text_field( $place['id'] ?? '' );
 		$duplicate   = $opts['skip_duplicates'] && ssm_business_is_duplicate( $name, $site, $place_id );
 		$not_checked = ! $duplicate && $site && $opts['find_emails'] && $opts['deadline'] && time() >= $opts['deadline'];
-		$found       = ( $site && $opts['find_emails'] && ! $duplicate && ! $not_checked ) ? ssm_business_find_email( $site, $opts['deadline'] ? $opts['deadline'] + 8 : 0 ) : array( 'email' => '', 'kind' => '', 'source' => '', 'all' => array() );
+		$found       = ( $site && $opts['find_emails'] && ! $duplicate && ! $not_checked ) ? ssm_business_find_email( $site, $opts['deadline'] ? $opts['deadline'] + 8 : 0, $name ) : array( 'email' => '', 'kind' => '', 'source' => '', 'all' => array() );
 		$items[]     = array(
 			'duplicate'   => $duplicate,
 			'not_checked' => $not_checked,
