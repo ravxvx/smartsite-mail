@@ -494,7 +494,7 @@ function ssm_business_cf_decode( $hex ) {
  * Generic role addresses on the business's own domain win, then other
  * addresses on that domain, then free-mail addresses (gmail etc.).
  */
-function ssm_business_find_email( $url ) {
+function ssm_business_find_email( $url, $deadline = 0 ) {
 	$none = array( 'email' => '', 'kind' => '', 'source' => '', 'all' => array() );
 	$url  = esc_url_raw( $url );
 	if ( ! $url || ! wp_http_validate_url( $url ) ) {
@@ -524,7 +524,7 @@ function ssm_business_find_email( $url ) {
 	$best    = array(); // email => array( score, source, generic ).
 	$checked = array();
 
-	while ( $urls && count( $checked ) < 14 ) {
+	while ( $urls && count( $checked ) < 14 && ! ( $deadline && $checked && time() >= $deadline ) ) {
 		$candidate = esc_url_raw( array_shift( $urls ) );
 		$c_host    = strtolower( (string) wp_parse_url( $candidate, PHP_URL_HOST ) );
 		if ( ! $candidate || isset( $checked[ $candidate ] ) || $c_host !== $host ) {
@@ -532,7 +532,7 @@ function ssm_business_find_email( $url ) {
 		}
 		$checked[ $candidate ] = true;
 		$res = wp_safe_remote_get( $candidate, array(
-			'timeout'             => 8,
+			'timeout'             => 6,
 			'redirection'         => 4,
 			'limit_response_size' => 1572864,
 			'user-agent'          => 'Mozilla/5.0 (compatible; SmartSiteMail/' . SSM_VERSION . '; ' . home_url( '/' ) . ')',
@@ -628,7 +628,27 @@ function ssm_business_find_email( $url ) {
 	);
 }
 
-function ssm_business_search_google( $query, $api_key, $max = 20, $find_emails = true ) {
+function ssm_business_is_duplicate( $name, $website, $place_id ) {
+	global $wpdb;
+	if ( $website ) {
+		$bare = preg_replace( '#^https?://(www\.)?#i', '', untrailingslashit( $website ) );
+		if ( $bare && $wpdb->get_var( $wpdb->prepare( "SELECT p.ID FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} m ON m.post_id = p.ID WHERE p.post_type = %s AND p.post_status <> 'trash' AND m.meta_key = '_awenly_website' AND m.meta_value LIKE %s LIMIT 1", ssm_claim_post_type(), '%' . $wpdb->esc_like( $bare ) . '%' ) ) ) {
+			return true;
+		}
+	}
+	if ( $place_id && $wpdb->get_var( $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_ssm_google_place_id' AND meta_value = %s LIMIT 1", $place_id ) ) ) {
+		return true;
+	}
+	return (bool) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_status <> 'trash' AND post_title = %s LIMIT 1", ssm_claim_post_type(), $name ) );
+}
+
+/**
+ * $opts: find_emails (bool), deadline (unix time; websites not checked after it
+ * are returned with not_checked=true), skip_duplicates (bool, checked before
+ * any website is fetched).
+ */
+function ssm_business_search_google( $query, $api_key, $max = 20, $opts = array() ) {
+	$opts = wp_parse_args( is_array( $opts ) ? $opts : array( 'find_emails' => (bool) $opts ), array( 'find_emails' => true, 'deadline' => 0, 'skip_duplicates' => true ) );
 	$response = wp_remote_post( 'https://places.googleapis.com/v1/places:searchText', array(
 		'timeout' => 25,
 		'headers' => array(
@@ -654,10 +674,15 @@ function ssm_business_search_google( $query, $api_key, $max = 20, $find_emails =
 		if ( ! $name || ( isset( $place['businessStatus'] ) && 'OPERATIONAL' !== $place['businessStatus'] ) ) {
 			continue; // Skip closed businesses.
 		}
-		$location = sanitize_text_field( $place['formattedAddress'] ?? '' );
-		$found    = ( $site && $find_emails ) ? ssm_business_find_email( $site ) : array( 'email' => '', 'kind' => '', 'source' => '', 'all' => array() );
-		$items[]  = array(
-			'place_id' => sanitize_text_field( $place['id'] ?? '' ),
+		$location    = sanitize_text_field( $place['formattedAddress'] ?? '' );
+		$place_id    = sanitize_text_field( $place['id'] ?? '' );
+		$duplicate   = $opts['skip_duplicates'] && ssm_business_is_duplicate( $name, $site, $place_id );
+		$not_checked = ! $duplicate && $site && $opts['find_emails'] && $opts['deadline'] && time() >= $opts['deadline'];
+		$found       = ( $site && $opts['find_emails'] && ! $duplicate && ! $not_checked ) ? ssm_business_find_email( $site, $opts['deadline'] ? $opts['deadline'] + 8 : 0 ) : array( 'email' => '', 'kind' => '', 'source' => '', 'all' => array() );
+		$items[]     = array(
+			'duplicate'   => $duplicate,
+			'not_checked' => $not_checked,
+			'place_id' => $place_id,
 			'name'     => $name,
 			'location' => $location,
 			'website'  => $site,
@@ -683,7 +708,7 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 		$term = wp_insert_term( $category, 'awenly_specialty' );
 	}
 	$term_id = is_array( $term ) ? (int) $term['term_id'] : ( is_int( $term ) ? $term : 0 );
-	$out     = array( 'created' => 0, 'duplicates' => 0, 'skipped_no_email' => 0, 'ids' => array() );
+	$out     = array( 'created' => 0, 'duplicates' => 0, 'skipped_no_email' => 0, 'remaining' => 0, 'ids' => array() );
 	global $wpdb;
 	foreach ( (array) $items as $item ) {
 		$name    = sanitize_text_field( $item['name'] ?? '' );
@@ -692,23 +717,17 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 		if ( ! $name ) {
 			continue;
 		}
-		if ( $only_with_email && ! $email ) {
-			$out['skipped_no_email']++;
+		if ( ! empty( $item['not_checked'] ) ) {
+			$out['remaining']++;
 			continue;
 		}
-		$duplicate = false;
-		if ( $website ) {
-			$bare = preg_replace( '#^https?://(www\.)?#i', '', untrailingslashit( $website ) );
-			$duplicate = (bool) $wpdb->get_var( $wpdb->prepare( "SELECT p.ID FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} m ON m.post_id = p.ID WHERE p.post_type = %s AND p.post_status <> 'trash' AND m.meta_key = '_awenly_website' AND m.meta_value LIKE %s LIMIT 1", ssm_claim_post_type(), '%' . $wpdb->esc_like( $bare ) . '%' ) );
-		}
-		if ( ! $duplicate && ! empty( $item['place_id'] ) ) {
-			$duplicate = (bool) $wpdb->get_var( $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_ssm_google_place_id' AND meta_value = %s LIMIT 1", $item['place_id'] ) );
-		}
-		if ( ! $duplicate ) {
-			$duplicate = (bool) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_status <> 'trash' AND post_title = %s LIMIT 1", ssm_claim_post_type(), $name ) );
-		}
+		$duplicate = ! empty( $item['duplicate'] ) || ssm_business_is_duplicate( $name, $website, (string) ( $item['place_id'] ?? '' ) );
 		if ( $duplicate ) {
 			$out['duplicates']++;
+			continue;
+		}
+		if ( $only_with_email && ! $email ) {
+			$out['skipped_no_email']++;
 			continue;
 		}
 		$location = sanitize_text_field( $item['location'] ?? '' );
@@ -785,7 +804,10 @@ add_action( 'admin_post_ssm_business_search', function () {
 		wp_safe_redirect( add_query_arg( 'find_msg', 'missing', $back ) );
 		exit;
 	}
-	$results = ssm_business_search_google( $category . ' in ' . $location, $key );
+	if ( function_exists( 'set_time_limit' ) ) {
+		@set_time_limit( 300 ); // phpcs:ignore
+	}
+	$results = ssm_business_search_google( $category . ' in ' . $location, $key, 20, array( 'deadline' => time() + 240 ) );
 	if ( is_wp_error( $results ) ) {
 		set_transient( 'ssm_business_error_' . get_current_user_id(), $results->get_error_message(), 300 );
 		wp_safe_redirect( add_query_arg( 'find_msg', 'error', $back ) );
@@ -1141,6 +1163,7 @@ add_action( 'wp_abilities_api_init', function () {
 				'import'          => array( 'type' => 'boolean', 'description' => 'Create listings from the results. Defaults to the "import automatically" setting.' ),
 				'only_with_email' => array( 'type' => 'boolean', 'default' => false, 'description' => 'Skip businesses without an email. Default false: import every open business.' ),
 				'max_results'     => array( 'type' => 'integer', 'default' => 20, 'minimum' => 1, 'maximum' => 20 ),
+				'time_budget'     => array( 'type' => 'integer', 'default' => 35, 'description' => 'Seconds to spend checking websites (10-120). Businesses not checked in time are not imported and are counted as remaining: call again with the same input to continue (already imported ones are skipped).' ),
 			), 'required' => array( 'category', 'location' ) ),
 			'execute_callback'    => function ( $in ) {
 				$c   = ssm_claim_get();
@@ -1156,13 +1179,13 @@ add_action( 'wp_abilities_api_init', function () {
 				if ( function_exists( 'set_time_limit' ) ) {
 					@set_time_limit( 300 ); // phpcs:ignore
 				}
-				$items = ssm_business_search_google( $category . ' in ' . $location, $key, (int) ( $in['max_results'] ?? 20 ) );
+				$items = ssm_business_search_google( $category . ' in ' . $location, $key, (int) ( $in['max_results'] ?? 20 ), array( 'deadline' => time() + max( 10, min( 120, (int) ( $in['time_budget'] ?? 35 ) ) ) ) );
 				if ( is_wp_error( $items ) ) {
 					return $items;
 				}
 				$import = isset( $in['import'] ) ? ! empty( $in['import'] ) : ! empty( $c['auto_import'] );
 				$out    = array( 'found' => count( $items ), 'imported' => $import, 'items' => array_map( function ( $i ) {
-					return array( 'name' => $i['name'], 'location' => $i['location'], 'website' => $i['website'], 'email' => $i['email'], 'email_kind' => $i['kind'], 'no_send' => $i['no_send'], 'email_source' => $i['source'], 'all_emails' => $i['all'] );
+					return array( 'duplicate' => $i['duplicate'], 'not_checked' => $i['not_checked'], 'name' => $i['name'], 'location' => $i['location'], 'website' => $i['website'], 'email' => $i['email'], 'email_kind' => $i['kind'], 'no_send' => $i['no_send'], 'email_source' => $i['source'], 'all_emails' => $i['all'] );
 				}, $items ) );
 				if ( $import ) {
 					$out['result'] = ssm_business_import_items( $items, $category, ! empty( $in['only_with_email'] ) );
