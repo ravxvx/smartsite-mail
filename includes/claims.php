@@ -504,6 +504,87 @@ function ssm_business_cf_decode( $hex ) {
 	return $out;
 }
 
+/** The site's own short description (meta description / og:description), plain text, max 300 chars. */
+function ssm_business_meta_description( $html ) {
+	$d = '';
+	foreach ( array( '/<meta[^>]+(?:name|property)=["\'](?:description|og:description)["\'][^>]*content=["\']([^"\']{20,})["\']/i', '/<meta[^>]+content=["\']([^"\']{20,})["\'][^>]*(?:name|property)=["\'](?:description|og:description)["\']/i' ) as $re ) {
+		if ( preg_match( $re, $html, $m ) ) {
+			$d = $m[1];
+			break;
+		}
+	}
+	$d = trim( preg_replace( '/\s+/', ' ', wp_strip_all_tags( html_entity_decode( $d, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) ) );
+	if ( preg_match( '/^(just another wordpress site|home|welcome|coming soon)/i', $d ) ) {
+		return '';
+	}
+	if ( strlen( $d ) > 300 ) {
+		$d = rtrim( substr( $d, 0, 297 ), " ,.;:-" ) . '…';
+	}
+	return $d;
+}
+
+/**
+ * Public, privacy-friendly location from a full Google address: drops the street,
+ * house number, unit and postcode. "14 Wellmount Green, Finglas West, Dublin,
+ * D11 C5R7, Ireland" -> "Finglas West, Dublin, Ireland".
+ */
+function ssm_business_short_location( $address ) {
+	$parts = array_values( array_filter( array_map( 'trim', explode( ',', (string) $address ) ) ) );
+	$out   = array();
+	foreach ( $parts as $i => $p ) {
+		$last = ( $i === count( $parts ) - 1 );
+		// Postcodes: Irish Eircode, UK postcode, US "TX 78701", Canada "ON M5V 2T6".
+		$p = preg_replace( '/\b[AC-FHKNPRTV-Y]\d[\dW]\s?[0-9AC-FHKNPRTV-Y]{4}\b/i', '', $p );
+		$p = preg_replace( '/\b[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}\b/i', '', $p );
+		$p = preg_replace( '/\b([A-Z]{2})\s+\d{5}(-\d{4})?\b/', '$1', $p );
+		$p = preg_replace( '/\b([A-Z]{2})\s+[A-Z]\d[A-Z]\s?\d[A-Z]\d\b/', '$1', $p );
+		$p = trim( $p, " ,-" );
+		if ( '' === $p ) {
+			continue;
+		}
+		if ( ! $last && ( preg_match( '/\d/', $p ) || preg_match( '/\b(unit|block|floor|suite|apt|building|park|estate|centre|center|mall|plaza|hotel|room|house|court|complex|campus|studios?)\b/i', $p ) || preg_match( '/^(city )?(centre|center|downtown)$/i', $p ) ) ) {
+			continue; // Street address, unit, building or "Centre".
+		}
+		$out[] = $p;
+	}
+	// A leading street name without a number (e.g. "Monahan Rd") when enough parts remain.
+	$street = '/\b(rd|road|st|street|ave|avenue|ln|lane|quay|terrace|tce|drive|dr|way|place|pl|square|sq|close|crescent|walk|row|blvd|boulevard|hwy|highway|parade|mews|grove|gardens|gdns)\.?$/i';
+	while ( count( $out ) > 2 && preg_match( $street, $out[0] ) ) {
+		array_shift( $out );
+	}
+	// Keep at most area, city, region/state and country.
+	if ( count( $out ) > 4 ) {
+		$out = array_slice( $out, -4 );
+	}
+	return $out ? implode( ', ', $out ) : sanitize_text_field( $address );
+}
+
+/** "Area, City" for sentences (no country, no state code). */
+function ssm_business_area_label( $short ) {
+	$parts = array_values( array_filter( array_map( 'trim', explode( ',', (string) $short ) ) ) );
+	$countries = array( 'ireland', 'uk', 'united kingdom', 'england', 'scotland', 'wales', 'northern ireland', 'usa', 'united states', 'canada', 'malta', 'gibraltar', 'isle of man', 'jersey', 'guernsey' );
+	while ( count( $parts ) > 1 && ( in_array( strtolower( end( $parts ) ), $countries, true ) || preg_match( '/^[A-Z]{2}$/', end( $parts ) ) ) ) {
+		array_pop( $parts );
+	}
+	if ( count( $parts ) > 2 ) {
+		$parts = array_slice( $parts, 0, 2 );
+	}
+	return $parts ? implode( ', ', $parts ) : 'your area';
+}
+
+/** Listing body for an imported business. */
+function ssm_business_listing_content( $name, $category, $area, $description = '', $website = '' ) {
+	$out = '<p>' . esc_html( $name ) . ' offers ' . esc_html( strtolower( $category ) ) . ' in ' . esc_html( $area ) . '.</p>';
+	if ( $description ) {
+		$out .= '<p><strong>From their website:</strong> “' . esc_html( $description ) . '”</p>';
+	}
+	if ( $website ) {
+		$out .= '<p>Website: <a href="' . esc_url( $website ) . '" target="_blank" rel="noopener nofollow">' . esc_html( preg_replace( '#^https?://(www\.)?#i', '', untrailingslashit( $website ) ) ) . '</a></p>';
+	}
+	$out .= '<p>The owner can claim this free listing on ' . esc_html( get_bloginfo( 'name' ) ) . ' to add photos, services, prices and a booking link.</p>';
+	return $out;
+}
+
 /**
  * Finds the contact email a business publishes on its own website.
  * Returns array( 'email' => '', 'kind' => 'generic'|'personal'|'', 'source' => url ).
@@ -511,7 +592,7 @@ function ssm_business_cf_decode( $hex ) {
  * addresses on that domain, then free-mail addresses (gmail etc.).
  */
 function ssm_business_find_email( $url, $deadline = 0, $business_name = '' ) {
-	$none = array( 'email' => '', 'kind' => '', 'source' => '', 'all' => array() );
+	$none = array( 'email' => '', 'kind' => '', 'source' => '', 'all' => array(), 'description' => '' );
 	$url  = esc_url_raw( $url );
 	if ( ! $url || ! wp_http_validate_url( $url ) ) {
 		return $none;
@@ -551,8 +632,9 @@ function ssm_business_find_email( $url, $deadline = 0, $business_name = '' ) {
 	$placeholder_domains = array( 'example.com', 'domain.com', 'yourdomain.com', 'email.com', 'test.com', 'example.org', 'example.net', 'sentry.io', 'wixpress.com', 'sentry-next.wixpress.com', 'godaddy.com', 'squarespace.com', 'wordpress.com', 'mysite.com', 'site.com', 'company.com' );
 	$placeholder_local   = '/^(user|username|yourname|your|name|email|you|test|demo|sample|noreply|no-reply|donotreply|do-not-reply|johndoe|john\.doe|janedoe|filler|lorem)([+._-].*)?$/i';
 	$free_mail           = '/(^|\.)(gmail|googlemail|hotmail|outlook|live|yahoo|icloud|me|mac|aol|protonmail|proton|btinternet|sky|virginmedia|eircom|talktalk)\.[a-z.]+$/i';
-	$best    = array(); // email => array( score, source, generic ).
-	$checked = array();
+	$best        = array(); // email => array( score, source, generic ).
+	$checked     = array();
+	$description = '';
 
 	while ( $urls && count( $checked ) < 14 && ! ( $deadline && $checked && time() >= $deadline ) ) {
 		$candidate = esc_url_raw( array_shift( $urls ) );
@@ -571,6 +653,9 @@ function ssm_business_find_email( $url, $deadline = 0, $business_name = '' ) {
 			continue;
 		}
 		$html = (string) wp_remote_retrieve_body( $res );
+		if ( '' === $description ) {
+			$description = ssm_business_meta_description( $html );
+		}
 		// Follow contact/about links found on the page: many sites use custom paths.
 		if ( preg_match_all( '/<a\\b[^>]*href\\s*=\\s*["\']([^"\'#]+)["\'][^>]*>(.*?)<\/a>/is', $html, $links, PREG_SET_ORDER ) ) {
 			foreach ( $links as $link ) {
@@ -651,6 +736,7 @@ function ssm_business_find_email( $url, $deadline = 0, $business_name = '' ) {
 		}
 	}
 	if ( ! $best ) {
+		$none['description'] = $description;
 		return $none;
 	}
 	uasort( $best, function ( $a, $b ) {
@@ -663,6 +749,7 @@ function ssm_business_find_email( $url, $deadline = 0, $business_name = '' ) {
 		'kind'   => 1 === $info[0] ? 'other' : ( $info[2] ? 'generic' : 'personal' ),
 		'source' => $info[1],
 		'all'    => array_keys( $best ),
+		'description' => $description,
 	);
 }
 
@@ -737,7 +824,7 @@ function ssm_business_search_google( $query, $api_key, $max = 20, $opts = array(
 		$place_id    = sanitize_text_field( $place['id'] ?? '' );
 		$duplicate   = $opts['skip_duplicates'] && ssm_business_is_duplicate( $name, $site, $place_id );
 		$not_checked = ! $duplicate && $site && $opts['find_emails'] && $opts['deadline'] && time() >= $opts['deadline'];
-		$found       = ( $site && $opts['find_emails'] && ! $duplicate && ! $not_checked ) ? ssm_business_find_email( $site, $opts['deadline'] ? $opts['deadline'] + 8 : 0, $name ) : array( 'email' => '', 'kind' => '', 'source' => '', 'all' => array() );
+		$found       = ( $site && $opts['find_emails'] && ! $duplicate && ! $not_checked ) ? ssm_business_find_email( $site, $opts['deadline'] ? $opts['deadline'] + 8 : 0, $name ) : array( 'email' => '', 'kind' => '', 'source' => '', 'all' => array(), 'description' => '' );
 		$items[]     = array(
 			'duplicate'   => $duplicate,
 			'not_checked' => $not_checked,
@@ -751,6 +838,7 @@ function ssm_business_search_google( $query, $api_key, $max = 20, $opts = array(
 			'kind'     => $found['kind'],
 			'source'   => $found['source'],
 			'all'      => $found['all'],
+			'description' => $found['description'],
 			'no_send'  => ( $found['email'] && 'personal' === $found['kind'] && ssm_business_is_consent_country( $location ) ),
 		);
 	}
@@ -832,8 +920,8 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 			$out['skipped_no_email']++;
 			continue;
 		}
-		$location = sanitize_text_field( $item['location'] ?? '' );
-		$town     = ssm_claim_town( $location );
+		$location = ssm_business_short_location( sanitize_text_field( $item['location'] ?? '' ) );
+		$town     = ssm_business_area_label( $location );
 		$note     = '';
 		if ( $email ) {
 			$others = array_diff( (array) ( $item['all'] ?? array() ), array( $email ) );
@@ -844,15 +932,16 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 			'post_status'  => 'publish',
 			'post_title'   => $name,
 			'post_author'  => 0,
-			'post_content' => '<p>' . esc_html( $name ) . ' offers ' . esc_html( strtolower( $item_cat ) ) . ' in ' . esc_html( $town ) . '.</p><p>The owner can claim this free listing on ' . esc_html( get_bloginfo( 'name' ) ) . ' to add photos, services, prices and a booking link.</p>',
+			'post_content' => ssm_business_listing_content( $name, $item_cat, $town, (string) ( $item['description'] ?? '' ), $website ),
 			'post_excerpt' => $name . ' offers ' . strtolower( $item_cat ) . ' in ' . $town . '.',
 			'meta_input'   => array(
 				'_awd_type'               => 'centre',
 				'_awenly_location'        => $location,
 				'_awenly_mode'            => 'In person',
 				'_awenly_website'         => $website,
-				'_awd_lat'                => (string) ( $item['lat'] ?? '' ),
-				'_awd_lng'                => (string) ( $item['lng'] ?? '' ),
+				// Rounded to about 1 km: the map shows the area, not a home address.
+				'_awd_lat'                => '' !== (string) ( $item['lat'] ?? '' ) ? (string) round( (float) $item['lat'], 2 ) : '',
+				'_awd_lng'                => '' !== (string) ( $item['lng'] ?? '' ) ? (string) round( (float) $item['lng'], 2 ) : '',
 				'_awd_geo_for'            => $location . '|In person',
 				'_awd_approved'           => 1,
 				'_awd_unclaimed'          => 1,
@@ -879,6 +968,70 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 		$out['ids'][] = (int) $id;
 	}
 	if ( $out['created'] ) {
+		do_action( 'litespeed_purge_all' );
+	}
+	return $out;
+}
+
+/**
+ * Re-applies the current listing format to unclaimed listings imported by the
+ * finder (they have a Google place id): short public location, coordinates
+ * rounded to ~1 km, fixed sentence, and the site's own description.
+ * Never touches claimed listings or saved emails.
+ */
+function ssm_business_refresh( $ids = array(), $time_budget = 40 ) {
+	$deadline = time() + max( 10, min( 120, (int) $time_budget ) );
+	$q = array( 'post_type' => ssm_claim_post_type(), 'post_status' => 'publish', 'numberposts' => 500, 'fields' => 'ids', 'meta_query' => array( array( 'key' => '_ssm_google_place_id', 'compare' => 'EXISTS' ), array( 'key' => '_awd_unclaimed', 'value' => '1' ) ) );
+	if ( $ids ) {
+		$q['post__in'] = array_map( 'absint', (array) $ids );
+	}
+	$out = array( 'updated' => 0, 'with_description' => 0, 'remaining' => 0, 'items' => array() );
+	foreach ( get_posts( $q ) as $id ) {
+		if ( get_post_meta( $id, '_ssm_refreshed', true ) === SSM_VERSION && ! $ids ) {
+			continue;
+		}
+		if ( time() >= $deadline ) {
+			$out['remaining']++;
+			continue;
+		}
+		$name     = get_the_title( $id );
+		$website  = (string) get_post_meta( $id, '_awenly_website', true );
+		$location = ssm_business_short_location( (string) get_post_meta( $id, '_awenly_location', true ) );
+		$area     = ssm_business_area_label( $location );
+		$terms    = wp_get_object_terms( $id, 'awenly_specialty', array( 'fields' => 'names' ) );
+		$cat      = ( ! is_wp_error( $terms ) && $terms ) ? $terms[0] : 'holistic therapies';
+		$desc     = '';
+		if ( $website ) {
+			$f    = ssm_business_find_email( $website, $deadline + 8, $name );
+			$desc = $f['description'];
+		}
+		update_post_meta( $id, '_awenly_location', $location );
+		update_post_meta( $id, '_awd_geo_for', $location . '|In person' );
+		foreach ( array( '_awd_lat', '_awd_lng' ) as $k ) {
+			$v = (string) get_post_meta( $id, $k, true );
+			if ( '' !== $v ) {
+				update_post_meta( $id, $k, (string) round( (float) $v, 2 ) );
+			}
+		}
+		wp_update_post( array(
+			'ID'           => $id,
+			'post_content' => ssm_business_listing_content( $name, $cat, $area, $desc, $website ),
+			'post_excerpt' => $name . ' offers ' . strtolower( $cat ) . ' in ' . $area . '.',
+		) );
+		global $wpdb;
+		$wpdb->update( $wpdb->posts, array( 'post_author' => 0 ), array( 'ID' => $id ) );
+		clean_post_cache( $id );
+		update_post_meta( $id, 'rank_math_title', $name . ' – ' . $cat . ' in ' . $area . ' %sep% %sitename%' );
+		update_post_meta( $id, 'rank_math_description', $name . ' offers ' . strtolower( $cat ) . ' in ' . $area . '. Details on ' . get_bloginfo( 'name' ) . '.' );
+		update_post_meta( $id, 'rank_math_focus_keyword', strtolower( $cat ) . ' ' . ssm_claim_town( $location ) );
+		update_post_meta( $id, '_ssm_refreshed', SSM_VERSION );
+		$out['updated']++;
+		if ( $desc ) {
+			$out['with_description']++;
+		}
+		$out['items'][] = array( 'id' => $id, 'name' => $name, 'location' => $location, 'description' => $desc );
+	}
+	if ( $out['updated'] ) {
 		do_action( 'litespeed_purge_all' );
 	}
 	return $out;
@@ -1302,6 +1455,23 @@ add_action( 'wp_abilities_api_init', function () {
 					$out['result'] = ssm_business_import_items( $items, $category, ! empty( $in['only_with_email'] ) );
 				}
 				return $out;
+			},
+			'permission_callback' => $perm,
+			'meta'                => $meta( false ),
+		) );
+		wp_register_ability( 'smartsite-mail/business-refresh', array(
+			'label'               => 'Find businesses: refresh imported listings',
+			'description'         => 'Re-applies the current format to unclaimed listings imported from Google (short public location without street or postcode, map position rounded to ~1 km, fixed text, short description from the business website). Never touches claimed listings or emails. Without ids it processes all not yet refreshed, within the time budget; call again while remaining > 0.',
+			'category'            => 'smartsite-mail',
+			'input_schema'        => array( 'type' => 'object', 'properties' => array(
+				'ids'         => array( 'type' => 'array', 'items' => array( 'type' => 'integer' ) ),
+				'time_budget' => array( 'type' => 'integer', 'default' => 40 ),
+			) ),
+			'execute_callback'    => function ( $in ) {
+				if ( function_exists( 'set_time_limit' ) ) {
+					@set_time_limit( 300 ); // phpcs:ignore
+				}
+				return ssm_business_refresh( (array) ( $in['ids'] ?? array() ), (int) ( $in['time_budget'] ?? 40 ) );
 			},
 			'permission_callback' => $perm,
 			'meta'                => $meta( false ),
