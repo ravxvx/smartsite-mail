@@ -40,7 +40,20 @@ function ssm_claim_defaults() {
 		'address' => '',
 		'logo'    => '',
 		'limit'   => 20,
+		// Plain GDPR Art. 14 notice for personal addresses in consent countries (no promotion).
+		'notice_subject' => '{business} is listed on ' . $site,
+		'notice_body'    => "Hello,\n\n"
+			. "We have listed {business} in the {site} directory of holistic practitioners, using the details published on your website:\n\n"
+			. "{listing_url}\n\n"
+			. "You can update or claim the listing here: {claim_url}\n\n"
+			. "If you would prefer not to be listed, we will remove it straight away: {remove_url}\n\n"
+			. "Kind regards,\n{sender}",
 	);
+}
+
+/** Personal address in a consent country: gets the plain notice, not the invitation. */
+function ssm_claim_is_notice( $id ) {
+	return 0 === strpos( (string) get_post_meta( $id, '_ssm_claim_email_note', true ), 'PERSONAL-NO-SEND' );
 }
 
 function ssm_claim_logo_url() {
@@ -234,8 +247,9 @@ function ssm_claim_render( $id ) {
 		'{location}'    => $loc,
 		'{sender}'      => $send,
 	);
-	$subject = strtr( $c['subject'], $map );
-	$text    = strtr( $c['body'], $map );
+	$notice  = ssm_claim_is_notice( $id );
+	$subject = strtr( $notice ? $c['notice_subject'] : $c['subject'], $map );
+	$text    = strtr( $notice ? $c['notice_body'] : $c['body'], $map );
 
 	$html_body = '';
 	foreach ( preg_split( "/\n{2,}/", trim( $text ) ) as $para ) {
@@ -244,9 +258,11 @@ function ssm_claim_render( $id ) {
 		$html_body .= '<p style="margin:0 0 14px">' . nl2br( $p ) . '</p>';
 	}
 	$button = '<p style="margin:18px 0 22px"><a href="' . esc_url( $lnk['claim'] ) . '" style="background:#c8ec3f;color:#1d1537;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:10px;display:inline-block">Claim my free listing</a></p>';
-	$html_body = preg_replace( '#(<p[^>]*>[^<]*use the button below\.</p>)#i', '$1' . $button, $html_body, 1, $done );
-	if ( ! $done ) {
-		$html_body .= $button;
+	if ( ! $notice ) {
+		$html_body = preg_replace( '#(<p[^>]*>[^<]*use the button below\.</p>)#i', '$1' . $button, $html_body, 1, $done );
+		if ( ! $done ) {
+			$html_body .= $button;
+		}
 	}
 	$footer = '<p style="margin:24px 0 0;font-size:12px;color:#777;line-height:1.5">You are receiving this one-off email because your business details are publicly available and listed on '
 		. esc_html( get_bloginfo( 'name' ) ) . '. We will not email you again unless you reply. '
@@ -261,7 +277,7 @@ function ssm_claim_render( $id ) {
 		. '<div style="max-width:560px;margin:0 auto;background:#fff;border-radius:14px;padding:28px 26px">' . $head . $html_body . $footer . '</div></body></html>';
 
 	$plain = $text . "\n\nClaim: " . $lnk['claim'] . "\nUnsubscribe: " . $lnk['unsub'] . ( $c['address'] ? "\n" . $c['address'] : '' );
-	return array( 'to' => $row['email'], 'subject' => $subject, 'html' => $html, 'text' => $plain, 'links' => $lnk );
+	return array( 'to' => $row['email'], 'subject' => $subject, 'html' => $html, 'text' => $plain, 'links' => $lnk, 'type' => $notice ? 'notice' : 'invitation' );
 }
 
 /* ------------------------------------------------------------------ *
@@ -331,8 +347,6 @@ function ssm_claim_send( $ids, $args = array() ) {
 				$r['result'] = 'skipped: unsubscribed';
 			} elseif ( false !== strpos( (string) get_post_meta( $id, '_ssm_claim_email_note', true ), 'CHECK: address on another domain' ) ) {
 				$r['result'] = 'skipped: address on another domain, check it first (edit the email to confirm)';
-			} elseif ( 0 === strpos( (string) get_post_meta( $id, '_ssm_claim_email_note', true ), 'PERSONAL-NO-SEND' ) ) {
-				$r['result'] = 'skipped: personal address in a consent-required country (PERSONAL-NO-SEND)';
 			} elseif ( $row['remove_req'] ) {
 				$r['result'] = 'skipped: removal requested';
 			} elseif ( 'sent' === $row['status'] && ! $args['resend'] ) {
@@ -342,6 +356,7 @@ function ssm_claim_send( $ids, $args = array() ) {
 			} elseif ( $args['dry_run'] ) {
 				$m = ssm_claim_render( $id );
 				$r['result']  = 'would send';
+				$r['type']    = $m['type'];
 				$r['subject'] = $m['subject'];
 				$left--;
 			} else {
@@ -365,6 +380,7 @@ function ssm_claim_send( $ids, $args = array() ) {
 				update_post_meta( $id, '_ssm_claim_sent', current_time( 'mysql' ) );
 				ssm_claim_log( $id, $m['to'], $ok, $ok ? '' : $GLOBALS['ssm_last_error'], $args['via'] );
 				$r['result'] = $ok ? 'sent' : 'failed: ' . $GLOBALS['ssm_last_error'];
+				$r['type']   = $m['type'];
 				if ( $ok ) {
 					$left--;
 				}
@@ -880,7 +896,7 @@ function ssm_business_finder_page() {
 	$c = ssm_claim_get();
 	$payload = get_transient( 'ssm_business_results_' . get_current_user_id() );
 	$msg = sanitize_key( $_GET['find_msg'] ?? '' ); // phpcs:ignore
-	echo '<div class="wrap"><h1>Find Businesses</h1><p>Search Google Maps for businesses by category and location. The finder checks public business websites for a published contact email. Results are not emailed automatically. Personal addresses (a person\'s name or gmail etc.) found for businesses in the UK, Ireland, Malta and the islands are saved but marked PERSONAL-NO-SEND, because consent is needed before emailing individuals there.</p>';
+	echo '<div class="wrap"><h1>Find Businesses</h1><p>Search Google Maps for businesses by category and location. The finder checks public business websites for a published contact email. Results are not emailed automatically. Personal addresses (a person\'s name or gmail etc.) found in the UK, Ireland, Malta and the islands are marked PERSONAL-NO-SEND: they get a plain notice that they are listed (no sales wording) instead of the claim invitation, because consent is needed before marketing to individuals there.</p>';
 	if ( 'missing' === $msg ) {
 		echo '<div class="notice notice-error"><p>Enter a category, location and Google Places API key.</p></div>';
 	} elseif ( 'error' === $msg ) {
@@ -1151,7 +1167,7 @@ add_action( 'wp_abilities_api_init', function () {
 					return new WP_Error( 'ssm_not_listing', 'Not an unclaimed listing.' );
 				}
 				$m = ssm_claim_render( $id );
-				return array( 'to' => $m['to'], 'subject' => $m['subject'], 'text' => $m['text'] );
+				return array( 'to' => $m['to'], 'type' => $m['type'], 'subject' => $m['subject'], 'text' => $m['text'] );
 			},
 			'permission_callback' => $perm,
 			'meta'                => $meta( true ),
@@ -1177,7 +1193,7 @@ add_action( 'wp_abilities_api_init', function () {
 		) );
 		wp_register_ability( 'smartsite-mail/business-find', array(
 			'label'               => 'Find businesses: search Google Maps and import',
-			'description'         => 'Searches Google Places for businesses (category + location, max 20), skips closed ones, looks for the contact email each publishes on its own website (generic role addresses first; Cloudflare-protected addresses decoded) and, when import=true, creates unclaimed directory listings. Duplicates (same website, Google place or name) are skipped. Personal addresses in the UK, Ireland, Malta and the islands are saved with a PERSONAL-NO-SEND note and are never sent invitations. Sends no email. Needs the Google Places API key saved on the Find Businesses tab.',
+			'description'         => 'Searches Google Places for businesses (category + location, max 20), skips closed ones, looks for the contact email each publishes on its own website (generic role addresses first; Cloudflare-protected addresses decoded) and, when import=true, creates unclaimed directory listings. Duplicates (same website, Google place or name) are skipped. Personal addresses in the UK, Ireland, Malta and the islands are saved with a PERSONAL-NO-SEND note and later get a plain listing notice instead of the invitation. Sends no email. Needs the Google Places API key saved on the Find Businesses tab.',
 			'category'            => 'smartsite-mail',
 			'input_schema'        => array( 'type' => 'object', 'properties' => array(
 				'category'        => array( 'type' => 'string', 'description' => 'Directory category, e.g. "Yoga studio".' ),
