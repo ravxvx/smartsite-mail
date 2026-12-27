@@ -456,48 +456,80 @@ function ssm_business_find_email( $url ) {
 	if ( ! $url || ! wp_http_validate_url( $url ) ) {
 		return '';
 	}
-	$host = wp_parse_url( $url, PHP_URL_HOST );
-	if ( ! $host ) {
+	$parts = wp_parse_url( $url );
+	if ( empty( $parts['host'] ) ) {
 		return '';
 	}
-
-	// Check contact pages before the homepage so template/demo addresses are
-	// less likely to be selected ahead of the business's published contact.
-	$base = untrailingslashit( $url );
+	$scheme = ! empty( $parts['scheme'] ) ? $parts['scheme'] : 'https';
+	$home = $scheme . '://' . $parts['host'] . ( ! empty( $parts['port'] ) ? ':' . (int) $parts['port'] : '' ) . '/';
 	$urls = array(
-		$base . '/contact/',
-		$base . '/contact-us/',
-		$base . '/contact-us.html',
-		$base . '/about/',
-		$base . '/about-us/',
-		$base,
+		$url,
+		$home,
+		$home . 'contact/',
+		$home . 'contact-us/',
+		$home . 'about/',
+		$home . 'about-us/',
 	);
 	$urls = array_values( array_unique( $urls ) );
 	$found = array();
 	$placeholder_domains = array( 'example.com', 'domain.com', 'yourdomain.com', 'email.com', 'test.com', 'example.org', 'example.net' );
 	$placeholder_local = '/^(user|username|yourname|name|email|you|test|demo|sample|noreply|no-reply|donotreply)([+._-].*)?$/i';
+	$checked = array();
+	$max_pages = 12;
 
-	foreach ( $urls as $candidate ) {
+	while ( $urls && count( $checked ) < $max_pages ) {
+		$candidate = esc_url_raw( array_shift( $urls ) );
+		if ( ! $candidate || isset( $checked[ $candidate ] ) ) {
+			continue;
+		}
+		$candidate_parts = wp_parse_url( $candidate );
+		if ( empty( $candidate_parts['host'] ) || strtolower( $candidate_parts['host'] ) !== strtolower( $parts['host'] ) ) {
+			continue;
+		}
+		$checked[ $candidate ] = true;
 		$res = wp_safe_remote_get( $candidate, array(
-			'timeout'             => 12,
+			'timeout'             => 15,
 			'redirection'         => 5,
-			'limit_response_size' => 2097152,
-			'user-agent'          => 'Mozilla/5.0 (compatible; SmartSiteMail/1.3; ' . home_url( '/' ) . ')',
+			'limit_response_size' => 3145728,
+			'user-agent'          => 'Mozilla/5.0 (compatible; SmartSiteMail/1.4; ' . home_url( '/' ) . ')',
 		) );
 		if ( is_wp_error( $res ) || 200 !== (int) wp_remote_retrieve_response_code( $res ) ) {
 			continue;
 		}
 		$html = (string) wp_remote_retrieve_body( $res );
 		$html = html_entity_decode( $html, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+
+		// Follow contact/about links found in the actual page; many sites use
+		// custom paths instead of /contact/ or /contact-us/.
+		if ( preg_match_all( '/<a\\b[^>]*href\\s*=\\s*["\\']([^"\\']+)["\\'][^>]*>/i', $html, $links ) ) {
+			foreach ( $links[1] as $href ) {
+				$label = strtolower( wp_strip_all_tags( $href ) );
+				if ( ! preg_match( '/contact|about|enquir|connect/i', $href . ' ' . $label ) ) {
+					continue;
+				}
+				$absolute = esc_url_raw( html_entity_decode( $href, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+				if ( 0 === strpos( $absolute, '/' ) ) {
+					$absolute = untrailingslashit( $home ) . $absolute;
+				} elseif ( ! preg_match( '#^https?://#i', $absolute ) ) {
+					$absolute = trailingslashit( $home ) . ltrim( $absolute, '/' );
+				}
+				$link_parts = wp_parse_url( $absolute );
+				if ( ! empty( $link_parts['host'] ) && strtolower( $link_parts['host'] ) === strtolower( $parts['host'] ) && ! isset( $checked[ $absolute ] ) ) {
+					$urls[] = $absolute;
+				}
+			}
+		}
+
+		// Match visible addresses and mailto links in the page source.
 		if ( preg_match_all( '/(?:mailto:)?([a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,})/i', $html, $matches ) ) {
 			foreach ( $matches[1] as $email ) {
 				$email = sanitize_email( trim( $email, " \\t\\n\\r\\0\\x0B<>\\\"'.,;:" ) );
 				if ( ! is_email( $email ) ) {
 					continue;
 				}
-				$parts = explode( '@', strtolower( $email ) );
-				$local = $parts[0];
-				$domain = $parts[1];
+				$email_parts = explode( '@', strtolower( $email ) );
+				$local = $email_parts[0];
+				$domain = $email_parts[1];
 				if ( in_array( $domain, $placeholder_domains, true ) || preg_match( $placeholder_local, $local ) ) {
 					continue;
 				}
