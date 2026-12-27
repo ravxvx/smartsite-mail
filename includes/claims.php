@@ -329,6 +329,8 @@ function ssm_claim_send( $ids, $args = array() ) {
 				$r['result'] = 'skipped: no email';
 			} elseif ( ssm_claim_is_optout( $row['email'] ) || 'optout' === $row['status'] ) {
 				$r['result'] = 'skipped: unsubscribed';
+			} elseif ( false !== strpos( (string) get_post_meta( $id, '_ssm_claim_email_note', true ), 'CHECK: address on another domain' ) ) {
+				$r['result'] = 'skipped: address on another domain, check it first (edit the email to confirm)';
 			} elseif ( 0 === strpos( (string) get_post_meta( $id, '_ssm_claim_email_note', true ), 'PERSONAL-NO-SEND' ) ) {
 				$r['result'] = 'skipped: personal address in a consent-required country (PERSONAL-NO-SEND)';
 			} elseif ( $row['remove_req'] ) {
@@ -493,7 +495,7 @@ function ssm_business_cf_decode( $hex ) {
  * addresses on that domain, then free-mail addresses (gmail etc.).
  */
 function ssm_business_find_email( $url ) {
-	$none = array( 'email' => '', 'kind' => '', 'source' => '' );
+	$none = array( 'email' => '', 'kind' => '', 'source' => '', 'all' => array() );
 	$url  = esc_url_raw( $url );
 	if ( ! $url || ! wp_http_validate_url( $url ) ) {
 		return $none;
@@ -510,15 +512,19 @@ function ssm_business_find_email( $url ) {
 		$root . '/contact/',
 		$root . '/contact-us/',
 		$root . '/contact.html',
+		$root . '/contact-us.html',
+		$root . '/get-in-touch/',
 		$root . '/about/',
+		$root . '/about-us/',
+		$root . '/privacy-policy/',
 	) ) );
 	$placeholder_domains = array( 'example.com', 'domain.com', 'yourdomain.com', 'email.com', 'test.com', 'example.org', 'example.net', 'sentry.io', 'wixpress.com', 'sentry-next.wixpress.com', 'godaddy.com', 'squarespace.com', 'wordpress.com', 'mysite.com', 'site.com', 'company.com' );
-	$placeholder_local   = '/^(user|username|yourname|your|name|email|you|test|demo|sample|noreply|no-reply|donotreply|do-not-reply|privacy|abuse|webmaster|postmaster|hostmaster|johndoe|john\.doe|jane|janedoe)([+._-].*)?$/i';
+	$placeholder_local   = '/^(user|username|yourname|your|name|email|you|test|demo|sample|noreply|no-reply|donotreply|do-not-reply|johndoe|john\.doe|janedoe|filler|lorem)([+._-].*)?$/i';
 	$free_mail           = '/(^|\.)(gmail|googlemail|hotmail|outlook|live|yahoo|icloud|me|mac|aol|protonmail|proton|btinternet|sky|virginmedia|eircom|talktalk)\.[a-z.]+$/i';
 	$best    = array(); // email => array( score, source, generic ).
 	$checked = array();
 
-	while ( $urls && count( $checked ) < 10 ) {
+	while ( $urls && count( $checked ) < 14 ) {
 		$candidate = esc_url_raw( array_shift( $urls ) );
 		$c_host    = strtolower( (string) wp_parse_url( $candidate, PHP_URL_HOST ) );
 		if ( ! $candidate || isset( $checked[ $candidate ] ) || $c_host !== $host ) {
@@ -583,16 +589,26 @@ function ssm_business_find_email( $url ) {
 			$own     = ( $domain === $site_domain || substr( $domain, -strlen( '.' . $site_domain ) ) === '.' . $site_domain );
 			$generic = ssm_business_is_generic_local( $local );
 			$free    = (bool) preg_match( $free_mail, $domain );
-			if ( ! $own && ! $free ) {
-				// Another organisation's address (web designer, platform, partner).
-				continue;
+			// Sister domain: same name, other ending (shop.co.uk / shop.com).
+			$label  = function ( $d ) {
+				$p = explode( '.', preg_replace( '/\.(co|org|com|net|ac|gov)\.[a-z]{2}$/', '.x', $d ) );
+				return count( $p ) > 1 ? $p[ count( $p ) - 2 ] : $d;
+			};
+			$sister = ! $own && ! $free && $label( $domain ) === $label( $site_domain );
+			// Ranking: own generic 6, sister generic 5, own other 4, sister other 3,
+			// free-mail 2, unrelated domain 1 (kept, chosen only if nothing else).
+			if ( $own ) {
+				$score = $generic ? 6 : 4;
+			} elseif ( $sister ) {
+				$score = $generic ? 5 : 3;
+			} else {
+				$score = $free ? 2 : 1;
 			}
-			$score = ( $own && $generic ) ? 3 : ( $own ? 2 : 1 );
 			if ( ! isset( $best[ $email ] ) || $best[ $email ][0] < $score ) {
 				$best[ $email ] = array( $score, $candidate, $generic );
 			}
 		}
-		if ( $best && max( wp_list_pluck( $best, 0 ) ) >= 3 ) {
+		if ( $best && max( wp_list_pluck( $best, 0 ) ) >= 6 && count( $checked ) >= 3 ) {
 			break; // A generic address on the business's own domain: good enough.
 		}
 	}
@@ -606,8 +622,9 @@ function ssm_business_find_email( $url ) {
 	$info  = reset( $best );
 	return array(
 		'email'  => $email,
-		'kind'   => ( 3 === $info[0] || ( $info[2] && 1 === $info[0] ) ) ? 'generic' : 'personal',
+		'kind'   => 1 === $info[0] ? 'other' : ( $info[2] ? 'generic' : 'personal' ),
 		'source' => $info[1],
+		'all'    => array_keys( $best ),
 	);
 }
 
@@ -638,7 +655,7 @@ function ssm_business_search_google( $query, $api_key, $max = 20, $find_emails =
 			continue; // Skip closed businesses.
 		}
 		$location = sanitize_text_field( $place['formattedAddress'] ?? '' );
-		$found    = ( $site && $find_emails ) ? ssm_business_find_email( $site ) : array( 'email' => '', 'kind' => '', 'source' => '' );
+		$found    = ( $site && $find_emails ) ? ssm_business_find_email( $site ) : array( 'email' => '', 'kind' => '', 'source' => '', 'all' => array() );
 		$items[]  = array(
 			'place_id' => sanitize_text_field( $place['id'] ?? '' ),
 			'name'     => $name,
@@ -649,6 +666,7 @@ function ssm_business_search_google( $query, $api_key, $max = 20, $find_emails =
 			'email'    => $found['email'],
 			'kind'     => $found['kind'],
 			'source'   => $found['source'],
+			'all'      => $found['all'],
 			'no_send'  => ( $found['email'] && 'personal' === $found['kind'] && ssm_business_is_consent_country( $location ) ),
 		);
 	}
@@ -697,7 +715,8 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 		$town     = ssm_claim_town( $location );
 		$note     = '';
 		if ( $email ) {
-			$note = ( ! empty( $item['no_send'] ) ? 'PERSONAL-NO-SEND | ' : '' ) . 'Found on business website ' . esc_url_raw( $item['source'] ?? $website );
+			$others = array_diff( (array) ( $item['all'] ?? array() ), array( $email ) );
+			$note   = ( ! empty( $item['no_send'] ) ? 'PERSONAL-NO-SEND | ' : '' ) . ( 'other' === ( $item['kind'] ?? '' ) ? 'CHECK: address on another domain | ' : '' ) . 'Found on business website ' . esc_url_raw( $item['source'] ?? $website ) . ( $others ? ' | Also found: ' . implode( ', ', array_slice( $others, 0, 5 ) ) : '' );
 		}
 		$id = wp_insert_post( array(
 			'post_type'    => ssm_claim_post_type(),
@@ -837,7 +856,7 @@ function ssm_business_finder_page() {
 		wp_nonce_field( 'ssm_business_import' );
 		echo '<input type="hidden" name="action" value="ssm_business_import"><p>Category for imported listings: <input name="custom_category" value="' . esc_attr( $payload['category'] ) . '" class="regular-text"> <span class="description">Edit this to create/use a different directory category.</span></p><table class="widefat striped"><thead><tr><td><input type="checkbox" onclick="document.querySelectorAll(\'.ssm-business-cb\').forEach(function(c){c.checked=this.checked}.bind(this))"></td><th>Business</th><th>Location</th><th>Website</th><th>Email found</th></tr></thead><tbody>';
 		foreach ( $payload['items'] as $i => $item ) {
-			echo '<tr><td><input class="ssm-business-cb" type="checkbox" name="businesses[]" value="' . (int) $i . '"></td><td>' . esc_html( $item['name'] ) . '</td><td>' . esc_html( $item['location'] ) . '</td><td>' . ( $item['website'] ? '<a href="' . esc_url( $item['website'] ) . '" target="_blank" rel="noopener">Website</a>' : '—' ) . '</td><td>' . ( $item['email'] ? '<a href="mailto:' . esc_attr( $item['email'] ) . '">' . esc_html( $item['email'] ) . '</a>' . ( ! empty( $item['no_send'] ) ? ' <span style="color:#b32d2e">(personal – no send)</span>' : ( 'personal' === ( $item['kind'] ?? '' ) ? ' <span style="color:#996b00">(personal)</span>' : '' ) ) : '<span style="color:#996b00">Not found</span>' ) . '</td></tr>';
+			echo '<tr><td><input class="ssm-business-cb" type="checkbox" name="businesses[]" value="' . (int) $i . '"></td><td>' . esc_html( $item['name'] ) . '</td><td>' . esc_html( $item['location'] ) . '</td><td>' . ( $item['website'] ? '<a href="' . esc_url( $item['website'] ) . '" target="_blank" rel="noopener">Website</a>' : '—' ) . '</td><td>' . ( $item['email'] ? '<a href="mailto:' . esc_attr( $item['email'] ) . '">' . esc_html( $item['email'] ) . '</a>' . ( ! empty( $item['no_send'] ) ? ' <span style="color:#b32d2e">(personal – no send)</span>' : ( 'personal' === ( $item['kind'] ?? '' ) ? ' <span style="color:#996b00">(personal)</span>' : '' ) ) . ( count( (array) ( $item['all'] ?? array() ) ) > 1 ? '<br><small>Also: ' . esc_html( implode( ', ', array_slice( array_diff( $item['all'], array( $item['email'] ) ), 0, 5 ) ) ) . '</small>' : '' ) : '<span style="color:#996b00">Not found</span>' ) . '</td></tr>';
 		}
 		echo '</tbody></table><p><button class="button button-primary">Import selected into Claim invitations</button></p></form>';
 	} elseif ( $payload ) {
@@ -1143,7 +1162,7 @@ add_action( 'wp_abilities_api_init', function () {
 				}
 				$import = isset( $in['import'] ) ? ! empty( $in['import'] ) : ! empty( $c['auto_import'] );
 				$out    = array( 'found' => count( $items ), 'imported' => $import, 'items' => array_map( function ( $i ) {
-					return array( 'name' => $i['name'], 'location' => $i['location'], 'website' => $i['website'], 'email' => $i['email'], 'email_kind' => $i['kind'], 'no_send' => $i['no_send'], 'email_source' => $i['source'] );
+					return array( 'name' => $i['name'], 'location' => $i['location'], 'website' => $i['website'], 'email' => $i['email'], 'email_kind' => $i['kind'], 'no_send' => $i['no_send'], 'email_source' => $i['source'], 'all_emails' => $i['all'] );
 				}, $items ) );
 				if ( $import ) {
 					$out['result'] = ssm_business_import_items( $items, $category, ! empty( $in['only_with_email'] ) );
