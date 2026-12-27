@@ -687,24 +687,45 @@ function ssm_business_is_duplicate( $name, $website, $place_id ) {
  */
 function ssm_business_search_google( $query, $api_key, $max = 20, $opts = array() ) {
 	$opts = wp_parse_args( is_array( $opts ) ? $opts : array( 'find_emails' => (bool) $opts ), array( 'find_emails' => true, 'deadline' => 0, 'skip_duplicates' => true ) );
-	$response = wp_remote_post( 'https://places.googleapis.com/v1/places:searchText', array(
-		'timeout' => 25,
-		'headers' => array(
-			'Content-Type'     => 'application/json',
-			'X-Goog-Api-Key'   => $api_key,
-			'X-Goog-FieldMask' => 'places.id,places.displayName,places.formattedAddress,places.websiteUri,places.location,places.businessStatus',
-		),
-		'body'    => wp_json_encode( array( 'textQuery' => $query, 'pageSize' => max( 1, min( 20, (int) $max ) ) ) ),
-	) );
-	if ( is_wp_error( $response ) ) {
-		return $response;
+	$max    = max( 1, min( 60, (int) $max ) );
+	$places = array();
+	$token  = '';
+	for ( $page = 0; $page < 3 && count( $places ) < $max; $page++ ) {
+		$body = array( 'textQuery' => $query, 'pageSize' => min( 20, $max - count( $places ) ) );
+		if ( $token ) {
+			$body['pageToken'] = $token;
+		}
+		$response = wp_remote_post( 'https://places.googleapis.com/v1/places:searchText', array(
+			'timeout' => 25,
+			'headers' => array(
+				'Content-Type'     => 'application/json',
+				'X-Goog-Api-Key'   => $api_key,
+				'X-Goog-FieldMask' => 'places.id,places.displayName,places.formattedAddress,places.websiteUri,places.location,places.businessStatus,nextPageToken',
+			),
+			'body'    => wp_json_encode( $body ),
+		) );
+		if ( is_wp_error( $response ) ) {
+			if ( $places ) {
+				break;
+			}
+			return $response;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		$data = json_decode( wp_remote_retrieve_body( $response ), true );
+		if ( $code < 200 || $code >= 300 ) {
+			if ( $places ) {
+				break;
+			}
+			$message = isset( $data['error']['message'] ) ? $data['error']['message'] : 'Google Places API error (HTTP ' . $code . ').';
+			return new WP_Error( 'ssm_google_api', $message );
+		}
+		$places = array_merge( $places, (array) ( $data['places'] ?? array() ) );
+		$token  = (string) ( $data['nextPageToken'] ?? '' );
+		if ( ! $token ) {
+			break;
+		}
 	}
-	$code = (int) wp_remote_retrieve_response_code( $response );
-	$data = json_decode( wp_remote_retrieve_body( $response ), true );
-	if ( $code < 200 || $code >= 300 ) {
-		$message = isset( $data['error']['message'] ) ? $data['error']['message'] : 'Google Places API error (HTTP ' . $code . ').';
-		return new WP_Error( 'ssm_google_api', $message );
-	}
+	$data = array( 'places' => array_slice( $places, 0, $max ) );
 	$items = array();
 	foreach ( (array) ( $data['places'] ?? array() ) as $place ) {
 		$name = sanitize_text_field( $place['displayName']['text'] ?? '' );
@@ -737,6 +758,40 @@ function ssm_business_search_google( $query, $api_key, $max = 20, $opts = array(
 }
 
 /**
+ * Searches several comma-separated categories in one location (up to 60 each)
+ * and merges the results without duplicates, up to $max (1-200) businesses.
+ * Each item gets 'category' = the category it was found under.
+ */
+function ssm_business_search_multi( $categories, $location, $api_key, $max = 60, $opts = array() ) {
+	$max  = max( 1, min( 200, (int) $max ) );
+	$cats = array_values( array_filter( array_map( 'trim', explode( ',', (string) $categories ) ) ) );
+	$all  = array();
+	$seen = array();
+	foreach ( $cats as $cat ) {
+		if ( count( $all ) >= $max ) {
+			break;
+		}
+		$res = ssm_business_search_google( $cat . ' in ' . $location, $api_key, min( 60, $max - count( $all ) ), $opts );
+		if ( is_wp_error( $res ) ) {
+			if ( $all ) {
+				continue;
+			}
+			return $res;
+		}
+		foreach ( $res as $item ) {
+			$k = $item['place_id'] ? $item['place_id'] : strtolower( $item['name'] );
+			if ( isset( $seen[ $k ] ) ) {
+				continue;
+			}
+			$seen[ $k ]       = true;
+			$item['category'] = $cat;
+			$all[]            = $item;
+		}
+	}
+	return array_slice( $all, 0, $max );
+}
+
+/**
  * Creates unclaimed directory listings from finder results.
  * Returns array( created, duplicates, skipped_no_email, ids ).
  */
@@ -748,7 +803,16 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 	$term_id = is_array( $term ) ? (int) $term['term_id'] : ( is_int( $term ) ? $term : 0 );
 	$out     = array( 'created' => 0, 'duplicates' => 0, 'skipped_no_email' => 0, 'remaining' => 0, 'ids' => array() );
 	global $wpdb;
+	$term_ids = array();
 	foreach ( (array) $items as $item ) {
+		$item_cat = ! empty( $item['category'] ) ? sanitize_text_field( $item['category'] ) : $category;
+		if ( ! isset( $term_ids[ $item_cat ] ) ) {
+			$t = term_exists( $item_cat, 'awenly_specialty' );
+			if ( ! $t ) {
+				$t = wp_insert_term( $item_cat, 'awenly_specialty' );
+			}
+			$term_ids[ $item_cat ] = is_array( $t ) ? (int) $t['term_id'] : ( is_int( $t ) ? $t : 0 );
+		}
 		$name    = sanitize_text_field( $item['name'] ?? '' );
 		$website = esc_url_raw( $item['website'] ?? '' );
 		$email   = sanitize_email( $item['email'] ?? '' );
@@ -780,8 +844,8 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 			'post_status'  => 'publish',
 			'post_title'   => $name,
 			'post_author'  => 0,
-			'post_content' => '<p>' . esc_html( $name ) . ' offers ' . esc_html( strtolower( $category ) ) . ' in ' . esc_html( $town ) . '.</p><p>The owner can claim this free listing on ' . esc_html( get_bloginfo( 'name' ) ) . ' to add photos, services, prices and a booking link.</p>',
-			'post_excerpt' => $name . ' offers ' . strtolower( $category ) . ' in ' . $town . '.',
+			'post_content' => '<p>' . esc_html( $name ) . ' offers ' . esc_html( strtolower( $item_cat ) ) . ' in ' . esc_html( $town ) . '.</p><p>The owner can claim this free listing on ' . esc_html( get_bloginfo( 'name' ) ) . ' to add photos, services, prices and a booking link.</p>',
+			'post_excerpt' => $name . ' offers ' . strtolower( $item_cat ) . ' in ' . $town . '.',
 			'meta_input'   => array(
 				'_awd_type'               => 'centre',
 				'_awenly_location'        => $location,
@@ -794,9 +858,9 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 				'_awd_unclaimed'          => 1,
 				'_awd_activity_posted'    => 'skipped-import',
 				'_ssm_google_place_id'    => sanitize_text_field( $item['place_id'] ?? '' ),
-				'rank_math_title'         => $name . ' – ' . $category . ' in ' . $town . ' %sep% %sitename%',
-				'rank_math_description'   => $name . ' offers ' . strtolower( $category ) . ' in ' . $town . '. Details on ' . get_bloginfo( 'name' ) . '.',
-				'rank_math_focus_keyword' => strtolower( $category ) . ' ' . $town,
+				'rank_math_title'         => $name . ' – ' . $item_cat . ' in ' . $town . ' %sep% %sitename%',
+				'rank_math_description'   => $name . ' offers ' . strtolower( $item_cat ) . ' in ' . $town . '. Details on ' . get_bloginfo( 'name' ) . '.',
+				'rank_math_focus_keyword' => strtolower( $item_cat ) . ' ' . $town,
 			),
 		), true );
 		if ( is_wp_error( $id ) || ! $id ) {
@@ -808,8 +872,8 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 			update_post_meta( $id, '_ssm_claim_email', $email );
 			update_post_meta( $id, '_ssm_claim_email_note', $note );
 		}
-		if ( $term_id ) {
-			wp_set_object_terms( $id, array( $term_id ), 'awenly_specialty', false );
+		if ( ! empty( $term_ids[ $item_cat ] ) ) {
+			wp_set_object_terms( $id, array( $term_ids[ $item_cat ] ), 'awenly_specialty', false );
 		}
 		$out['created']++;
 		$out['ids'][] = (int) $id;
@@ -845,7 +909,10 @@ add_action( 'admin_post_ssm_business_search', function () {
 	if ( function_exists( 'set_time_limit' ) ) {
 		@set_time_limit( 300 ); // phpcs:ignore
 	}
-	$results = ssm_business_search_google( $category . ' in ' . $location, $key, 20, array( 'deadline' => time() + 240 ) );
+	$max_results = max( 1, min( 200, absint( $_POST['max_results'] ?? 60 ) ) );
+	$settings['max_results'] = $max_results;
+	update_option( SSM_CLAIM_OPT, $settings, false );
+	$results = ssm_business_search_multi( $category, $location, $key, $max_results, array( 'deadline' => time() + 270 ) );
 	if ( is_wp_error( $results ) ) {
 		set_transient( 'ssm_business_error_' . get_current_user_id(), $results->get_error_message(), 300 );
 		wp_safe_redirect( add_query_arg( 'find_msg', 'error', $back ) );
@@ -854,7 +921,7 @@ add_action( 'admin_post_ssm_business_search', function () {
 	if ( ! empty( $settings['auto_import'] ) ) {
 		$r = ssm_business_import_items( $results, $category, ! empty( $settings['auto_import_only_email'] ) );
 		delete_transient( 'ssm_business_results_' . get_current_user_id() );
-		wp_safe_redirect( add_query_arg( array( 'find_msg' => 'imported', 'created' => $r['created'], 'duplicates' => $r['duplicates'], 'noemail' => $r['skipped_no_email'], 'found' => count( $results ) ), $back ) );
+		wp_safe_redirect( add_query_arg( array( 'find_msg' => 'imported', 'created' => $r['created'], 'duplicates' => $r['duplicates'], 'noemail' => $r['skipped_no_email'], 'remaining' => $r['remaining'], 'found' => count( $results ) ), $back ) );
 		exit;
 	}
 	set_transient( 'ssm_business_results_' . get_current_user_id(), array(
@@ -886,6 +953,12 @@ add_action( 'admin_post_ssm_business_import', function () {
 			$items[] = $payload['items'][ $index ];
 		}
 	}
+	if ( $custom_category && $custom_category !== ( $payload['category'] ?? '' ) ) {
+		foreach ( $items as &$it ) {
+			unset( $it['category'] ); // An edited category applies to all selected.
+		}
+		unset( $it );
+	}
 	$r = ssm_business_import_items( $items, $category, false );
 	delete_transient( 'ssm_business_results_' . get_current_user_id() );
 	wp_safe_redirect( add_query_arg( array( 'find_msg' => 'imported', 'created' => $r['created'], 'duplicates' => $r['duplicates'] ), $back ) );
@@ -904,13 +977,13 @@ function ssm_business_finder_page() {
 	} elseif ( 'found' === $msg ) {
 		echo '<div class="notice notice-success"><p>Search complete. Review the businesses below and select the ones to import.</p></div>';
 	} elseif ( 'imported' === $msg ) {
-		echo '<div class="notice notice-success"><p>' . ( isset( $_GET['found'] ) ? 'Found ' . absint( $_GET['found'] ) . ' businesses and imported them automatically. ' : '' ) . 'Imported ' . absint( $_GET['created'] ?? 0 ) . ' businesses. Skipped duplicates: ' . absint( $_GET['duplicates'] ?? 0 ) . ( isset( $_GET['noemail'] ) ? '. Skipped without email: ' . absint( $_GET['noemail'] ) : '' ) . '. <a href="' . esc_url( admin_url( 'options-general.php?page=ssm-claims&filter=ready' ) ) . '">See them in Claim invitations</a>.</p></div>';
+		echo '<div class="notice notice-success"><p>' . ( isset( $_GET['found'] ) ? 'Found ' . absint( $_GET['found'] ) . ' businesses and imported them automatically. ' : '' ) . 'Imported ' . absint( $_GET['created'] ?? 0 ) . ' businesses. Skipped duplicates: ' . absint( $_GET['duplicates'] ?? 0 ) . ( isset( $_GET['noemail'] ) ? '. Skipped without email: ' . absint( $_GET['noemail'] ) : '' ) . ( ! empty( $_GET['remaining'] ) ? '. Not checked in time: ' . absint( $_GET['remaining'] ) . ' (run the same search again to add them)' : '' ) . '. <a href="' . esc_url( admin_url( 'options-general.php?page=ssm-claims&filter=ready' ) ) . '">See them in Claim invitations</a>.</p></div>';
 	} elseif ( 'noselect' === $msg ) {
 		echo '<div class="notice notice-warning"><p>Select at least one business and enter a category.</p></div>';
 	}
 	echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="max-width:760px;background:#fff;border:1px solid #dcdcde;padding:18px;margin:18px 0">';
 	wp_nonce_field( 'ssm_business_search' );
-	echo '<input type="hidden" name="action" value="ssm_business_search"><table class="form-table"><tr><th><label for="ssm-category">Business category</label></th><td><input id="ssm-category" name="category" class="regular-text" required placeholder="e.g. Reiki practitioners"></td></tr><tr><th><label for="ssm-location">Location</label></th><td><input id="ssm-location" name="location" class="regular-text" required placeholder="e.g. Galway, Ireland"></td></tr><tr><th><label for="ssm-google-key">Google Places API key</label></th><td><input id="ssm-google-key" type="password" name="google_api_key" class="regular-text" value="' . esc_attr( $c['google_api_key'] ?? '' ) . '" autocomplete="new-password"><p class="description">Requires Google Places API (New) enabled in a Google Cloud project with billing. The key is saved in WordPress settings.</p></td></tr><tr><th>Import</th><td><label><input type="checkbox" name="auto_import" value="1"' . checked( ! empty( $c['auto_import'] ), true, false ) . '> Import the results automatically (no review step)</label><br><label><input type="checkbox" name="auto_import_only_email" value="1"' . checked( ! empty( $c['auto_import_only_email'] ), true, false ) . '> Only import businesses with an email (off: import every open business)</label><p class="description">Closed businesses and listings already in the directory (same website, Google place or name) are always skipped.</p></td></tr></table><p><button class="button button-primary">Search businesses</button></p></form>';
+	echo '<input type="hidden" name="action" value="ssm_business_search"><table class="form-table"><tr><th><label for="ssm-category">Business category</label></th><td><input id="ssm-category" name="category" class="regular-text" required placeholder="e.g. Yoga studio, Reiki, Holistic massage"></td></tr><tr><th><label for="ssm-location">Location</label></th><td><input id="ssm-location" name="location" class="regular-text" required placeholder="e.g. Galway, Ireland"></td></tr><tr><th><label for="ssm-google-key">Google Places API key</label></th><td><input id="ssm-google-key" type="password" name="google_api_key" class="regular-text" value="' . esc_attr( $c['google_api_key'] ?? '' ) . '" autocomplete="new-password"><p class="description">Requires Google Places API (New) enabled in a Google Cloud project with billing. The key is saved in WordPress settings.</p></td></tr><tr><th><label for="ssm-max">Number of results</label></th><td><input id="ssm-max" type="number" min="1" max="200" name="max_results" value="' . (int) ( $c['max_results'] ?? 60 ) . '"> <span class="description">Up to 200. Google gives at most 60 per category, so for more, enter several categories separated by commas (e.g. Yoga studio, Reiki, Holistic massage, Wellness centre).</span></td></tr><tr><th>Import</th><td><label><input type="checkbox" name="auto_import" value="1"' . checked( ! empty( $c['auto_import'] ), true, false ) . '> Import the results automatically (no review step)</label><br><label><input type="checkbox" name="auto_import_only_email" value="1"' . checked( ! empty( $c['auto_import_only_email'] ), true, false ) . '> Only import businesses with an email (off: import every open business)</label><p class="description">Closed businesses and listings already in the directory (same website, Google place or name) are always skipped.</p></td></tr></table><p><button class="button button-primary">Search businesses</button></p></form>';
 	if ( $payload && ! empty( $payload['items'] ) ) {
 		echo '<h2>Search results (' . count( $payload['items'] ) . ')</h2><form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 		wp_nonce_field( 'ssm_business_import' );
@@ -1193,14 +1266,14 @@ add_action( 'wp_abilities_api_init', function () {
 		) );
 		wp_register_ability( 'smartsite-mail/business-find', array(
 			'label'               => 'Find businesses: search Google Maps and import',
-			'description'         => 'Searches Google Places for businesses (category + location, max 20), skips closed ones, looks for the contact email each publishes on its own website (generic role addresses first; Cloudflare-protected addresses decoded) and, when import=true, creates unclaimed directory listings. Duplicates (same website, Google place or name) are skipped. Personal addresses in the UK, Ireland, Malta and the islands are saved with a PERSONAL-NO-SEND note and later get a plain listing notice instead of the invitation. Sends no email. Needs the Google Places API key saved on the Find Businesses tab.',
+			'description'         => 'Searches Google Places for businesses (category + location, up to 60 = the Google maximum per search), skips closed ones, looks for the contact email each publishes on its own website (generic role addresses first; Cloudflare-protected addresses decoded) and, when import=true, creates unclaimed directory listings. Duplicates (same website, Google place or name) are skipped. Personal addresses in the UK, Ireland, Malta and the islands are saved with a PERSONAL-NO-SEND note and later get a plain listing notice instead of the invitation. Sends no email. Needs the Google Places API key saved on the Find Businesses tab.',
 			'category'            => 'smartsite-mail',
 			'input_schema'        => array( 'type' => 'object', 'properties' => array(
-				'category'        => array( 'type' => 'string', 'description' => 'Directory category, e.g. "Yoga studio".' ),
+				'category'        => array( 'type' => 'string', 'description' => 'Directory category, or several separated by commas, e.g. "Yoga studio, Reiki, Holistic massage".' ),
 				'location'        => array( 'type' => 'string', 'description' => 'City and country, e.g. "Galway, Ireland".' ),
 				'import'          => array( 'type' => 'boolean', 'description' => 'Create listings from the results. Defaults to the "import automatically" setting.' ),
 				'only_with_email' => array( 'type' => 'boolean', 'default' => false, 'description' => 'Skip businesses without an email. Default false: import every open business.' ),
-				'max_results'     => array( 'type' => 'integer', 'default' => 20, 'minimum' => 1, 'maximum' => 20 ),
+				'max_results'     => array( 'type' => 'integer', 'default' => 60, 'minimum' => 1, 'maximum' => 200, 'description' => 'Up to 200. Google returns at most 60 per category; for more, pass several comma-separated categories.' ),
 				'time_budget'     => array( 'type' => 'integer', 'default' => 35, 'description' => 'Seconds to spend checking websites (10-120). Businesses not checked in time are not imported and are counted as remaining: call again with the same input to continue (already imported ones are skipped).' ),
 			), 'required' => array( 'category', 'location' ) ),
 			'execute_callback'    => function ( $in ) {
@@ -1217,7 +1290,7 @@ add_action( 'wp_abilities_api_init', function () {
 				if ( function_exists( 'set_time_limit' ) ) {
 					@set_time_limit( 300 ); // phpcs:ignore
 				}
-				$items = ssm_business_search_google( $category . ' in ' . $location, $key, (int) ( $in['max_results'] ?? 20 ), array( 'deadline' => time() + max( 10, min( 120, (int) ( $in['time_budget'] ?? 35 ) ) ) ) );
+				$items = ssm_business_search_multi( $category, $location, $key, (int) ( $in['max_results'] ?? 60 ), array( 'deadline' => time() + max( 10, min( 120, (int) ( $in['time_budget'] ?? 35 ) ) ) ) );
 				if ( is_wp_error( $items ) ) {
 					return $items;
 				}
