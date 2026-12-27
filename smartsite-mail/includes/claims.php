@@ -460,23 +460,52 @@ function ssm_business_find_email( $url ) {
 	if ( ! $host ) {
 		return '';
 	}
-	$urls = array( $url, trailingslashit( $url ) . 'contact/', trailingslashit( $url ) . 'contact-us/', trailingslashit( $url ) . 'about/' );
-	foreach ( array_unique( $urls ) as $candidate ) {
-		$res = wp_safe_remote_get( $candidate, array( 'timeout' => 8, 'redirection' => 3, 'limit_response_size' => 1048576, 'user-agent' => 'SmartSiteMail/1.2; ' . home_url( '/' ) ) );
+
+	// Check contact pages before the homepage so template/demo addresses are
+	// less likely to be selected ahead of the business's published contact.
+	$base = untrailingslashit( $url );
+	$urls = array(
+		$base . '/contact/',
+		$base . '/contact-us/',
+		$base . '/contact-us.html',
+		$base . '/about/',
+		$base . '/about-us/',
+		$base,
+	);
+	$urls = array_values( array_unique( $urls ) );
+	$found = array();
+	$placeholder_domains = array( 'example.com', 'domain.com', 'yourdomain.com', 'email.com', 'test.com', 'example.org', 'example.net' );
+	$placeholder_local = '/^(user|username|yourname|name|email|you|test|demo|sample|noreply|no-reply|donotreply)([+._-].*)?$/i';
+
+	foreach ( $urls as $candidate ) {
+		$res = wp_safe_remote_get( $candidate, array(
+			'timeout'             => 12,
+			'redirection'         => 5,
+			'limit_response_size' => 2097152,
+			'user-agent'          => 'Mozilla/5.0 (compatible; SmartSiteMail/1.3; ' . home_url( '/' ) . ')',
+		) );
 		if ( is_wp_error( $res ) || 200 !== (int) wp_remote_retrieve_response_code( $res ) ) {
 			continue;
 		}
 		$html = (string) wp_remote_retrieve_body( $res );
-		if ( preg_match_all( '/(?:mailto:)?([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})/i', $html, $matches ) ) {
+		$html = html_entity_decode( $html, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		if ( preg_match_all( '/(?:mailto:)?([a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,})/i', $html, $matches ) ) {
 			foreach ( $matches[1] as $email ) {
-				$email = sanitize_email( html_entity_decode( $email, ENT_QUOTES ) );
-				if ( is_email( $email ) && ! preg_match( '/^(noreply|no-reply|donotreply|example)@/i', $email ) ) {
-					return $email;
+				$email = sanitize_email( trim( $email, " \\t\\n\\r\\0\\x0B<>\\\"'.,;:" ) );
+				if ( ! is_email( $email ) ) {
+					continue;
 				}
+				$parts = explode( '@', strtolower( $email ) );
+				$local = $parts[0];
+				$domain = $parts[1];
+				if ( in_array( $domain, $placeholder_domains, true ) || preg_match( $placeholder_local, $local ) ) {
+					continue;
+				}
+				$found[ strtolower( $email ) ] = $email;
 			}
 		}
 	}
-	return '';
+	return $found ? reset( $found ) : '';
 }
 
 function ssm_business_search_google( $query, $api_key ) {
