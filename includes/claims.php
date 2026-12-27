@@ -831,7 +831,7 @@ function ssm_business_finder_page() {
 	}
 	echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="max-width:760px;background:#fff;border:1px solid #dcdcde;padding:18px;margin:18px 0">';
 	wp_nonce_field( 'ssm_business_search' );
-	echo '<input type="hidden" name="action" value="ssm_business_search"><table class="form-table"><tr><th><label for="ssm-category">Business category</label></th><td><input id="ssm-category" name="category" class="regular-text" required placeholder="e.g. Reiki practitioners"></td></tr><tr><th><label for="ssm-location">Location</label></th><td><input id="ssm-location" name="location" class="regular-text" required placeholder="e.g. Galway, Ireland"></td></tr><tr><th><label for="ssm-google-key">Google Places API key</label></th><td><input id="ssm-google-key" type="password" name="google_api_key" class="regular-text" value="' . esc_attr( $c['google_api_key'] ?? '' ) . '" autocomplete="new-password"><p class="description">Requires Google Places API (New) enabled in a Google Cloud project with billing. The key is saved in WordPress settings.</p></td></tr><tr><th>Import</th><td><label><input type="checkbox" name="auto_import" value="1"' . checked( ! empty( $c['auto_import'] ), true, false ) . '> Import the results automatically (no review step)</label><br><label><input type="checkbox" name="auto_import_only_email" value="1"' . checked( ! isset( $c['auto_import_only_email'] ) || ! empty( $c['auto_import_only_email'] ), true, false ) . '> When importing automatically, only import businesses with an email</label><p class="description">Closed businesses and listings already in the directory (same website, Google place or name) are always skipped.</p></td></tr></table><p><button class="button button-primary">Search businesses</button></p></form>';
+	echo '<input type="hidden" name="action" value="ssm_business_search"><table class="form-table"><tr><th><label for="ssm-category">Business category</label></th><td><input id="ssm-category" name="category" class="regular-text" required placeholder="e.g. Reiki practitioners"></td></tr><tr><th><label for="ssm-location">Location</label></th><td><input id="ssm-location" name="location" class="regular-text" required placeholder="e.g. Galway, Ireland"></td></tr><tr><th><label for="ssm-google-key">Google Places API key</label></th><td><input id="ssm-google-key" type="password" name="google_api_key" class="regular-text" value="' . esc_attr( $c['google_api_key'] ?? '' ) . '" autocomplete="new-password"><p class="description">Requires Google Places API (New) enabled in a Google Cloud project with billing. The key is saved in WordPress settings.</p></td></tr><tr><th>Import</th><td><label><input type="checkbox" name="auto_import" value="1"' . checked( ! empty( $c['auto_import'] ), true, false ) . '> Import the results automatically (no review step)</label><br><label><input type="checkbox" name="auto_import_only_email" value="1"' . checked( ! empty( $c['auto_import_only_email'] ), true, false ) . '> Only import businesses with an email (off: import every open business)</label><p class="description">Closed businesses and listings already in the directory (same website, Google place or name) are always skipped.</p></td></tr></table><p><button class="button button-primary">Search businesses</button></p></form>';
 	if ( $payload && ! empty( $payload['items'] ) ) {
 		echo '<h2>Search results (' . count( $payload['items'] ) . ')</h2><form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 		wp_nonce_field( 'ssm_business_import' );
@@ -1120,7 +1120,7 @@ add_action( 'wp_abilities_api_init', function () {
 				'category'        => array( 'type' => 'string', 'description' => 'Directory category, e.g. "Yoga studio".' ),
 				'location'        => array( 'type' => 'string', 'description' => 'City and country, e.g. "Galway, Ireland".' ),
 				'import'          => array( 'type' => 'boolean', 'description' => 'Create listings from the results. Defaults to the "import automatically" setting.' ),
-				'only_with_email' => array( 'type' => 'boolean', 'default' => true ),
+				'only_with_email' => array( 'type' => 'boolean', 'default' => false, 'description' => 'Skip businesses without an email. Default false: import every open business.' ),
 				'max_results'     => array( 'type' => 'integer', 'default' => 20, 'minimum' => 1, 'maximum' => 20 ),
 			), 'required' => array( 'category', 'location' ) ),
 			'execute_callback'    => function ( $in ) {
@@ -1146,7 +1146,7 @@ add_action( 'wp_abilities_api_init', function () {
 					return array( 'name' => $i['name'], 'location' => $i['location'], 'website' => $i['website'], 'email' => $i['email'], 'email_kind' => $i['kind'], 'no_send' => $i['no_send'], 'email_source' => $i['source'] );
 				}, $items ) );
 				if ( $import ) {
-					$out['result'] = ssm_business_import_items( $items, $category, ! isset( $in['only_with_email'] ) || ! empty( $in['only_with_email'] ) );
+					$out['result'] = ssm_business_import_items( $items, $category, ! empty( $in['only_with_email'] ) );
 				}
 				return $out;
 			},
