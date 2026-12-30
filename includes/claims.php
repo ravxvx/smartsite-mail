@@ -673,6 +673,10 @@ function ssm_business_find_email( $url, $deadline = 0, $business_name = '' ) {
 		if ( '' === $description ) {
 			$description = ssm_business_meta_description( $html );
 		}
+		$socials = ( isset( $socials ) ? $socials : array() ) + ssm_business_socials( $html );
+		if ( empty( $phone ) && preg_match( '#href=["\']tel:([+0-9 ()\-.]{7,20})["\']#i', $html, $tm ) ) {
+			$phone = trim( $tm[1] );
+		}
 		// Follow contact/about links found on the page: many sites use custom paths.
 		if ( preg_match_all( '/<a\\b[^>]*href\\s*=\\s*["\']([^"\'#]+)["\'][^>]*>(.*?)<\/a>/is', $html, $links, PREG_SET_ORDER ) ) {
 			foreach ( $links as $link ) {
@@ -754,6 +758,8 @@ function ssm_business_find_email( $url, $deadline = 0, $business_name = '' ) {
 	}
 	if ( ! $best ) {
 		$none['description'] = $description;
+		$none['socials']     = isset( $socials ) ? $socials : array();
+		$none['phone']       = isset( $phone ) ? $phone : '';
 		return $none;
 	}
 	uasort( $best, function ( $a, $b ) {
@@ -767,7 +773,36 @@ function ssm_business_find_email( $url, $deadline = 0, $business_name = '' ) {
 		'source' => $info[1],
 		'all'    => array_keys( $best ),
 		'description' => $description,
+		'socials'     => isset( $socials ) ? $socials : array(),
+		'phone'       => isset( $phone ) ? $phone : '',
 	);
+}
+
+/** Business social profiles linked from a page (not share buttons). */
+function ssm_business_socials( $html ) {
+	$out = array();
+	if ( ! preg_match_all( '#href=["\'](https?://(?:www\.|m\.|[a-z]{2}\.)?(facebook\.com|instagram\.com|linkedin\.com|youtube\.com|tiktok\.com|x\.com|twitter\.com)/[^"\'\s<>]+)["\']#i', (string) $html, $m, PREG_SET_ORDER ) ) {
+		return $out;
+	}
+	$nets = array( 'facebook.com' => 'facebook', 'instagram.com' => 'instagram', 'linkedin.com' => 'linkedin', 'youtube.com' => 'youtube', 'tiktok.com' => 'tiktok', 'x.com' => 'x', 'twitter.com' => 'x' );
+	foreach ( $m as $hit ) {
+		$url = html_entity_decode( $hit[1], ENT_QUOTES );
+		if ( preg_match( '#/(sharer|share|intent|dialog|plugins|tr\?|watch\?|embed/|hashtag/|p/|reel/|posts/|status/|shareArticle)#i', $url ) ) {
+			continue;
+		}
+		$net = $nets[ strtolower( $hit[2] ) ];
+		if ( 'linkedin' === $net && ! preg_match( '#linkedin\.com/(company|in|school)/#i', $url ) ) {
+			continue;
+		}
+		if ( ! isset( $out[ $net ] ) ) {
+			$clean = strtok( $url, '?' );
+			if ( preg_match( '#profile\.php\?(?:[^"]*&)?id=(\d+)#i', $url, $pid ) ) {
+				$clean .= '?id=' . $pid[1];
+			}
+			$out[ $net ] = esc_url_raw( $clean );
+		}
+	}
+	return $out;
 }
 
 function ssm_business_is_duplicate( $name, $website, $place_id ) {
@@ -856,6 +891,8 @@ function ssm_business_search_google( $query, $api_key, $max = 20, $opts = array(
 			'source'   => $found['source'],
 			'all'      => $found['all'],
 			'description' => $found['description'],
+			'socials'  => $found['socials'] ?? array(),
+			'phone'    => $found['phone'] ?? '',
 			'no_send'  => ( $found['email'] && 'personal' === $found['kind'] && ssm_business_is_consent_country( $location ) ),
 		);
 	}
@@ -968,6 +1005,7 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 				'_ssm_google_place_id'    => sanitize_text_field( $item['place_id'] ?? '' ),
 				'_ssm_data_source'        => ! empty( $item['osm'] ) ? 'openstreetmap' : 'google',
 				'_awenly_hours'           => (string) ( $item['hours'] ?? '' ),
+				'_awenly_wheelchair'      => (string) ( $item['wheelchair'] ?? '' ),
 				'rank_math_title'         => $name . ' – ' . $item_cat . ' in ' . $town . ' %sep% %sitename%',
 				'rank_math_description'   => $name . ' offers ' . strtolower( $item_cat ) . ' in ' . $town . '. Details on ' . get_bloginfo( 'name' ) . '.',
 				'rank_math_focus_keyword' => strtolower( $item_cat ) . ' ' . $town,
@@ -985,6 +1023,7 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 		if ( ! empty( $term_ids[ $item_cat ] ) ) {
 			wp_set_object_terms( $id, array( $term_ids[ $item_cat ] ), 'awenly_specialty', false );
 		}
+		ssm_business_save_extras( $id, $item );
 		$out['created']++;
 		$out['ids'][] = (int) $id;
 	}
@@ -1025,6 +1064,8 @@ function ssm_business_refresh( $ids = array(), $time_budget = 40 ) {
 		if ( $website ) {
 			$f    = ssm_business_find_email( $website, $deadline + 8, $name );
 			$desc = $f['description'];
+			$em   = (string) get_post_meta( $id, '_ssm_claim_email', true );
+			ssm_business_save_extras( $id, array( 'socials' => $f['socials'] ?? array(), 'phone' => $f['phone'] ?? '', 'kind' => ( $em && 0 !== strpos( (string) get_post_meta( $id, '_ssm_claim_email_note', true ), 'PERSONAL' ) && 'personal' !== $f['kind'] ) ? 'generic' : 'personal' ) );
 		}
 		update_post_meta( $id, '_awenly_location', $location );
 		update_post_meta( $id, '_awd_geo_for', $location . '|In person' );
@@ -1053,7 +1094,7 @@ function ssm_business_refresh( $ids = array(), $time_budget = 40 ) {
 		$out['items'][] = array( 'id' => $id, 'name' => $name, 'location' => $location, 'description' => $desc );
 	}
 	if ( $out['updated'] ) {
-		do_action( 'litespeed_purge_all' );
+		do_action( 'litespeed_purge_url', function_exists( 'awd_directory_url' ) ? awd_directory_url() : home_url( '/practitioners/' ) );
 	}
 	return $out;
 }
@@ -1664,3 +1705,21 @@ add_action( 'admin_footer', function () {
 	</script>
 	<?php
 } );
+
+
+/** Social links (always: public business profiles), phone (only for business addresses), wheelchair access. */
+function ssm_business_save_extras( $id, $item ) {
+	foreach ( (array) ( $item['socials'] ?? array() ) as $net => $url ) {
+		$old = (string) get_post_meta( $id, '_awenly_' . $net, true );
+		if ( in_array( $net, array( 'facebook', 'instagram', 'linkedin', 'youtube', 'tiktok', 'x' ), true ) && $url && ( ! $old || preg_match( '#/profile\.php$#', $old ) ) ) {
+			update_post_meta( $id, '_awenly_' . $net, esc_url_raw( $url ) );
+		}
+	}
+	$phone = sanitize_text_field( (string) ( $item['phone'] ?? '' ) );
+	if ( $phone && 'generic' === ( $item['kind'] ?? '' ) && empty( $item['no_send'] ) && ! get_post_meta( $id, '_awenly_phone', true ) ) {
+		update_post_meta( $id, '_awenly_phone', $phone );
+	}
+	if ( ! empty( $item['wheelchair'] ) ) {
+		update_post_meta( $id, '_awenly_wheelchair', sanitize_key( $item['wheelchair'] ) );
+	}
+}

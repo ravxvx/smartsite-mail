@@ -201,7 +201,15 @@ function ssm_business_search_osm( $category, $location, $max = 60, $opts = array
 			'no_send'     => ( $found['email'] && 'personal' === $found['kind'] && ssm_business_is_consent_country( $loc . ' ' . $location ) ),
 			'osm'         => true,
 			'hours'       => sanitize_text_field( substr( (string) ( $t['opening_hours'] ?? '' ), 0, 80 ) ),
-			'phone'       => sanitize_text_field( (string) ( $t['phone'] ?? ( $t['contact:phone'] ?? '' ) ) ),
+			'phone'       => ! empty( $found['phone'] ) ? $found['phone'] : sanitize_text_field( (string) ( $t['phone'] ?? ( $t['contact:phone'] ?? '' ) ) ),
+			'wheelchair'  => in_array( $t['wheelchair'] ?? '', array( 'yes', 'limited' ), true ) ? $t['wheelchair'] : '',
+			'socials'     => array_filter( ( $found['socials'] ?? array() ) + array(
+				'facebook'  => ssm_osm_social( $t, 'facebook', 'https://www.facebook.com/' ),
+				'instagram' => ssm_osm_social( $t, 'instagram', 'https://www.instagram.com/' ),
+				'linkedin'  => ssm_osm_social( $t, 'linkedin', '' ),
+				'youtube'   => ssm_osm_social( $t, 'youtube', '' ),
+				'tiktok'    => ssm_osm_social( $t, 'tiktok', 'https://www.tiktok.com/@' ),
+			) ),
 		);
 	}
 	return $items;
@@ -214,4 +222,18 @@ function ssm_osm_similar_listing( $name ) {
 		return false;
 	}
 	return (bool) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_status <> 'trash' AND post_title LIKE %s LIMIT 1", ssm_claim_post_type(), $wpdb->esc_like( $name ) . '%' ) );
+}
+
+function ssm_osm_social( $t, $net, $prefix ) {
+	$v = trim( (string) ( $t[ 'contact:' . $net ] ?? ( $t[ $net ] ?? '' ) ) );
+	if ( '' === $v ) {
+		return '';
+	}
+	if ( ! preg_match( '#^https?://#i', $v ) ) {
+		if ( ! $prefix ) {
+			return '';
+		}
+		$v = $prefix . ltrim( $v, '@/' );
+	}
+	return esc_url_raw( $v );
 }
