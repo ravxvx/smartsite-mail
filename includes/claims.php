@@ -55,7 +55,7 @@ function ssm_claim_defaults() {
 		// Plain GDPR Art. 14 notice for personal addresses in consent countries (no promotion).
 		'notice_subject' => '{business} is listed on ' . $site,
 		'notice_body'    => "Hello,\n\n"
-			. "We have listed {business} in the {site} directory of holistic practitioners, using the details published on your website:\n\n"
+			. "We have listed {business} in the {site} directory of holistic practitioners, using the contact details you have published online:\n\n"
 			. "{listing_url}\n\n"
 			. "You can update or claim the listing here: {claim_url}\n\n"
 			. "If you would prefer not to be listed, we will remove it straight away: {remove_url}\n\n"
