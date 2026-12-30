@@ -455,12 +455,9 @@ function ssm_claim_handle_link( $one_click = false ) {
 			ssm_claim_add_optout( $email );
 		}
 		update_post_meta( $id, '_ssm_claim_status', 'optout' );
-		wp_update_post( array( 'ID' => $id, 'post_status' => 'draft' ) );
-		global $wpdb;
-		$wpdb->update( $wpdb->posts, array( 'post_author' => 0 ), array( 'ID' => $id ) );
-		clean_post_cache( $id );
+		ssm_claim_block_listing( $id );
 		do_action( 'litespeed_purge_all' );
-		wp_mail( get_option( 'admin_email' ), 'Listing removed on request: ' . $name, "The owner asked to remove \"" . $name . "\". It has been set to draft and the address was unsubscribed.\n\n" . admin_url( 'post.php?post=' . $id . '&action=edit' ) );
+		wp_mail( get_option( 'admin_email' ), 'Listing removed on request: ' . $name, "The owner asked to remove \"" . $name . "\". It has been moved to the bin, blocked from being added again, and the address was unsubscribed." );
 		ssm_claim_public_page( 'Listing removed', $name . ' has been taken offline. Sorry for the trouble, and thank you for letting us know.' );
 	}
 }
@@ -1481,3 +1478,74 @@ add_action( 'wp_abilities_api_init', function () {
 		return;
 	}
 } );
+
+
+/* ------------------------------------------------------------------ *
+ * Removed listings stay removed: block list (name + website host).
+ * ------------------------------------------------------------------ */
+function ssm_claim_block_key( $text ) {
+	return trim( preg_replace( '/[^a-z0-9]+/', ' ', strtolower( remove_accents( (string) $text ) ) ) );
+}
+
+function ssm_claim_block_host( $url ) {
+	$h = wp_parse_url( (string) $url, PHP_URL_HOST );
+	return $h ? preg_replace( '/^www\./', '', strtolower( $h ) ) : '';
+}
+
+function ssm_claim_blocked() {
+	$b = get_option( 'ssm_blocked_listings', array() );
+	return is_array( $b ) ? $b + array( 'names' => array(), 'hosts' => array() ) : array( 'names' => array(), 'hosts' => array() );
+}
+
+function ssm_claim_block_listing( $id ) {
+	$post = get_post( $id );
+	if ( ! $post ) {
+		return;
+	}
+	$b    = ssm_claim_blocked();
+	$name = ssm_claim_block_key( $post->post_title );
+	$host = ssm_claim_block_host( get_post_meta( $id, '_awenly_website', true ) );
+	if ( $name && ! in_array( $name, $b['names'], true ) ) {
+		$b['names'][] = $name;
+	}
+	if ( $host && ! in_array( $host, $b['hosts'], true ) ) {
+		$b['hosts'][] = $host;
+	}
+	update_option( 'ssm_blocked_listings', $b, false );
+	update_post_meta( $id, '_ssm_claim_blocked', current_time( 'mysql' ) );
+	global $wpdb;
+	$wpdb->update( $wpdb->posts, array( 'post_author' => 0 ), array( 'ID' => $id ) );
+	clean_post_cache( $id );
+	if ( 'trash' !== $post->post_status ) {
+		wp_trash_post( $id );
+	}
+}
+
+function ssm_claim_is_blocked( $title, $website = '' ) {
+	$b    = ssm_claim_blocked();
+	$name = ssm_claim_block_key( $title );
+	$host = ssm_claim_block_host( $website );
+	return ( $name && in_array( $name, $b['names'], true ) ) || ( $host && in_array( $host, $b['hosts'], true ) );
+}
+
+// Any new listing (import or manual) with a blocked name or website is not created.
+add_filter( 'wp_insert_post_empty_content', function ( $maybe_empty, $data, $postarr = array() ) {
+	if ( $maybe_empty || ! empty( $postarr['ID'] ) || ( $data['post_type'] ?? '' ) !== 'awenly_practitioner' ) {
+		return $maybe_empty;
+	}
+	$web = $postarr['meta_input']['_awenly_website'] ?? '';
+	return ssm_claim_is_blocked( wp_unslash( $data['post_title'] ?? '' ), $web ) ? true : $maybe_empty;
+}, 10, 3 );
+
+// 1.3.8: block and bin listings removed on request before the block list existed.
+add_action( 'init', function () {
+	if ( get_option( 'ssm_block_migrated' ) === '1.1.9' || ! post_type_exists( 'awenly_practitioner' ) ) {
+		return;
+	}
+	global $wpdb;
+	$ids = $wpdb->get_col( "SELECT DISTINCT p.ID FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} m ON m.post_id = p.ID WHERE p.post_type = 'awenly_practitioner' AND p.post_status <> 'trash' AND ( m.meta_key = '_ssm_claim_remove_requested' OR ( m.meta_key = '_ssm_claim_status' AND m.meta_value = 'optout' AND p.post_status = 'draft' ) )" );
+	foreach ( $ids as $id ) {
+		ssm_claim_block_listing( $id );
+	}
+	update_option( 'ssm_block_migrated', '1.1.9', false );
+}, 30 );
