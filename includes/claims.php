@@ -202,7 +202,7 @@ function ssm_claim_links( $id ) {
 	$t = ssm_claim_token( $id );
 	$base = home_url( '/' );
 	return array(
-		'claim'  => get_permalink( $id ) . '#awu-claim',
+		'claim'  => add_query_arg( array( 'ssm_claim' => 'claim', 'l' => $id, 't' => $t ), $base ),
 		'remove' => add_query_arg( array( 'ssm_claim' => 'remove', 'l' => $id, 't' => $t ), $base ),
 		'unsub'  => add_query_arg( array( 'ssm_claim' => 'unsub', 'l' => $id, 't' => $t ), $base ),
 	);
