@@ -1205,7 +1205,7 @@ add_action( 'admin_post_ssm_claim_save', function () {
 	foreach ( (array) ( $in['email'] ?? array() ) as $id => $email ) {
 		$id = absint( $id );
 		if ( ssm_claim_is_listing( $id ) && (string) $email !== (string) get_post_meta( $id, '_ssm_claim_email', true ) ) {
-			ssm_claim_set_email( $id, $email, 'admin' );
+			ssm_claim_set_email( $id, $email, ssm_claim_manual_note( $id, $email ) );
 		}
 	}
 	if ( ! empty( $in['send'] ) && empty( $in['ids'] ) ) {
@@ -1274,8 +1274,8 @@ function ssm_claim_admin_page() {
 		echo '<tr><th><input class="ssm-cb" type="checkbox" name="ids[]" value="' . (int) $r['id'] . '"></th>'
 			. '<td><a href="' . esc_url( $r['url'] ) . '" target="_blank">' . esc_html( $r['name'] ) . '</a></td>'
 			. '<td>' . esc_html( $r['location'] ) . '</td>'
-			. '<td>' . ( $r['website'] ? '<a href="' . esc_url( $r['website'] ) . '" target="_blank" rel="noopener">site</a>' : '<a href="' . esc_url( 'https://www.google.com/search?q=' . rawurlencode( $r['name'] . ' ' . $r['location'] . ' email' ) ) . '" target="_blank" rel="noopener">search</a>' ) . '</td>'
-			. '<td><input type="email" name="email[' . (int) $r['id'] . ']" value="' . esc_attr( $r['email'] ) . '" style="width:100%" placeholder="info@…">' . ( $r['email_note'] && 'admin' !== $r['email_note'] ? '<br><small>' . esc_html( $r['email_note'] ) . '</small>' : '' ) . '</td>'
+			. '<td>' . ( $r['website'] ? '<a href="' . esc_url( $r['website'] ) . '" target="_blank" rel="noopener">site</a><br>' : '' ) . '<a href="' . esc_url( 'https://www.google.com/search?q=' . rawurlencode( '"' . $r['name'] . '" ' . ssm_claim_town_of( $r['location'] ) . ' email' ) ) . '" target="_blank" rel="noopener">find email</a></td>'
+			. '<td><input type="email" class="ssm-email-auto" data-id="' . (int) $r['id'] . '" name="email[' . (int) $r['id'] . ']" value="' . esc_attr( $r['email'] ) . '" style="width:100%" placeholder="paste the email – saves by itself"><small class="ssm-email-state"></small>' . ( $r['email_note'] && 'admin' !== $r['email_note'] ? '<br><small>' . esc_html( $r['email_note'] ) . '</small>' : '' ) . '</td>'
 			. '<td>' . ( 'sent' === $r['status'] ? '<span style="color:#1a7f37;font-weight:600">✓ ' . esc_html( $status ) . '</span>' : esc_html( $status ) ) . '</td></tr>';
 	}
 	if ( ! $data['items'] ) {
@@ -1584,4 +1584,74 @@ add_action( 'trashed_post', function ( $id ) {
 		$b['hosts'][] = $host;
 	}
 	update_option( 'ssm_blocked_listings', $b, false );
+} );
+
+
+/* ------------------------------------------------------------------ *
+ * 1.5.2: emails pasted by the admin (from a Google search) save by
+ * themselves and get the same consent checks as found addresses.
+ * ------------------------------------------------------------------ */
+function ssm_claim_town_of( $location ) {
+	$parts = array_map( 'trim', explode( ',', (string) $location ) );
+	return count( $parts ) > 1 ? $parts[ count( $parts ) - 2 ] : (string) $location;
+}
+
+function ssm_claim_manual_note( $id, $email ) {
+	$email = strtolower( trim( (string) $email ) );
+	if ( ! $email ) {
+		return '';
+	}
+	list( $local, $domain ) = array_pad( explode( '@', $email, 2 ), 2, '' );
+	$free     = function_exists( 'ssm_osm_free_mail' ) ? ssm_osm_free_mail( $domain ) : (bool) preg_match( '/^(gmail|hotmail|outlook|yahoo|icloud|live|eircom)\./', $domain );
+	$generic  = function_exists( 'ssm_business_is_generic_local' ) && ssm_business_is_generic_local( $local );
+	$personal = $free || ! $generic;
+	$location = (string) get_post_meta( $id, '_awenly_location', true );
+	if ( $personal && function_exists( 'ssm_business_is_consent_country' ) && ssm_business_is_consent_country( $location ) ) {
+		return 'PERSONAL-NO-SEND | added by admin (personal address)';
+	}
+	return $personal ? 'added by admin (personal address)' : 'admin';
+}
+
+add_action( 'wp_ajax_ssm_claim_email_auto', function () {
+	if ( ! current_user_can( 'manage_options' ) || ! check_ajax_referer( 'ssm_claim_email_auto', 'nonce', false ) ) {
+		wp_send_json_error( 'Not allowed.' );
+	}
+	$id    = absint( $_POST['id'] ?? 0 );
+	$email = sanitize_email( wp_unslash( $_POST['email'] ?? '' ) );
+	$note  = ssm_claim_manual_note( $id, $email );
+	$r     = ssm_claim_set_email( $id, $email, $note );
+	if ( is_wp_error( $r ) ) {
+		wp_send_json_error( $r->get_error_message() );
+	}
+	wp_send_json_success( array( 'note' => $email ? ( 0 === strpos( $note, 'PERSONAL-NO-SEND' ) ? 'Saved – personal address: they get a plain listing notice, not the invitation' : 'Saved' ) : 'Removed' ) );
+} );
+
+add_action( 'admin_footer', function () {
+	if ( 'ssm-claims' !== ( $_GET['page'] ?? '' ) ) { // phpcs:ignore
+		return;
+	}
+	?>
+	<script>
+	(function () {
+		var nonce = <?php echo wp_json_encode( wp_create_nonce( 'ssm_claim_email_auto' ) ); ?>;
+		document.querySelectorAll('.ssm-email-auto').forEach(function (inp) {
+			var last = inp.value;
+			function save() {
+				var v = inp.value.trim();
+				if (v === last) { return; }
+				var st = inp.parentNode.querySelector('.ssm-email-state');
+				st.textContent = ' saving…'; st.style.color = '#646970';
+				var fd = new FormData();
+				fd.append('action', 'ssm_claim_email_auto'); fd.append('nonce', nonce); fd.append('id', inp.dataset.id); fd.append('email', v);
+				fetch(ajaxurl, { method: 'POST', body: fd, credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (j) {
+					if (j.success) { last = v; st.textContent = ' ✓ ' + j.data.note; st.style.color = /personal/.test(j.data.note) ? '#996b00' : '#1a7f37'; }
+					else { st.textContent = ' ✗ ' + j.data; st.style.color = '#b32d2e'; }
+				}).catch(function () { st.textContent = ' ✗ not saved'; st.style.color = '#b32d2e'; });
+			}
+			inp.addEventListener('change', save);
+			inp.addEventListener('paste', function () { setTimeout(save, 50); });
+		});
+	})();
+	</script>
+	<?php
 } );
