@@ -1529,13 +1529,13 @@ function ssm_claim_is_blocked( $title, $website = '' ) {
 }
 
 // Any new listing (import or manual) with a blocked name or website is not created.
-add_filter( 'wp_insert_post_empty_content', function ( $maybe_empty, $data, $postarr = array() ) {
-	if ( $maybe_empty || ! empty( $postarr['ID'] ) || ( $data['post_type'] ?? '' ) !== 'awenly_practitioner' ) {
+add_filter( 'wp_insert_post_empty_content', function ( $maybe_empty, $postarr ) {
+	if ( $maybe_empty || ! empty( $postarr['ID'] ) || ( $postarr['post_type'] ?? '' ) !== ssm_claim_post_type() ) {
 		return $maybe_empty;
 	}
 	$web = $postarr['meta_input']['_awenly_website'] ?? '';
-	return ssm_claim_is_blocked( wp_unslash( $data['post_title'] ?? '' ), $web ) ? true : $maybe_empty;
-}, 10, 3 );
+	return ssm_claim_is_blocked( wp_unslash( $postarr['post_title'] ?? '' ), $web ) ? true : $maybe_empty;
+}, 10, 2 );
 
 // 1.3.8: block and bin listings removed on request before the block list existed.
 add_action( 'init', function () {
@@ -1549,3 +1549,20 @@ add_action( 'init', function () {
 	}
 	update_option( 'ssm_block_migrated', '1.1.9', false );
 }, 30 );
+
+// Any listing moved to the bin (by hand or on request) is blocked from being added again.
+add_action( 'trashed_post', function ( $id ) {
+	if ( get_post_type( $id ) !== ssm_claim_post_type() ) {
+		return;
+	}
+	$b    = ssm_claim_blocked();
+	$name = ssm_claim_block_key( get_the_title( $id ) );
+	$host = ssm_claim_block_host( get_post_meta( $id, '_awenly_website', true ) );
+	if ( $name && ! in_array( $name, $b['names'], true ) ) {
+		$b['names'][] = $name;
+	}
+	if ( $host && ! in_array( $host, $b['hosts'], true ) ) {
+		$b['hosts'][] = $host;
+	}
+	update_option( 'ssm_blocked_listings', $b, false );
+} );
