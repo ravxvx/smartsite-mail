@@ -771,7 +771,9 @@ function ssm_business_find_email( $url, $deadline = 0, $business_name = '' ) {
 		'email'  => $email,
 		'kind'   => 1 === $info[0] ? 'other' : ( $info[2] ? 'generic' : 'personal' ),
 		'source' => $info[1],
-		'all'    => array_keys( $best ),
+		'all'    => array_values( array_filter( array_keys( $best ), function ( $e ) {
+			return ! preg_match( '/@([a-z0-9-]+\.)*(sentry\.io|wixpress\.com|sentry-next\.wixpress\.com|example\.com)$/i', $e ) && ! preg_match( '/^[0-9a-f]{24,}@/i', $e );
+		} ) ),
 		'description' => $description,
 		'socials'     => isset( $socials ) ? $socials : array(),
 		'phone'       => isset( $phone ) ? $phone : '',
@@ -932,9 +934,14 @@ function ssm_business_search_multi( $categories, $location, $api_key, $max = 60,
 		if ( count( $all ) >= $max ) {
 			break;
 		}
-		$res = ( 'osm' === ( $opts['source'] ?? 'google' ) && function_exists( 'ssm_business_search_osm' ) )
-			? ssm_business_search_osm( $cat, $location, $max - count( $all ), $opts )
-			: ssm_business_search_google( $cat . ' in ' . $location, $api_key, min( 60, $max - count( $all ) ), $opts );
+		$src = $opts['source'] ?? 'google';
+		if ( 'osm' === $src && function_exists( 'ssm_business_search_osm' ) ) {
+			$res = ssm_business_search_osm( $cat, $location, $max - count( $all ), $opts );
+		} elseif ( 'serp' === $src && function_exists( 'ssm_business_search_serp' ) ) {
+			$res = ssm_business_search_serp( $cat, $location, min( 60, $max - count( $all ) ), $opts );
+		} else {
+			$res = ssm_business_search_google( $cat . ' in ' . $location, $api_key, min( 60, $max - count( $all ) ), $opts );
+		}
 		if ( is_wp_error( $res ) ) {
 			if ( $all ) {
 				continue;
@@ -1125,7 +1132,8 @@ add_action( 'admin_post_ssm_business_search', function () {
 	$category = sanitize_text_field( wp_unslash( $_POST['category'] ?? '' ) );
 	$location = sanitize_text_field( wp_unslash( $_POST['location'] ?? '' ) );
 	$key      = trim( (string) wp_unslash( $_POST['google_api_key'] ?? '' ) );
-	$source   = 'osm' === sanitize_key( wp_unslash( $_POST['source'] ?? '' ) ) ? 'osm' : 'google';
+	$source   = sanitize_key( wp_unslash( $_POST['source'] ?? '' ) );
+	$source   = in_array( $source, array( 'osm', 'serp' ), true ) ? $source : 'google';
 	$settings = (array) get_option( SSM_CLAIM_OPT, array() );
 	$settings['finder_source'] = $source;
 	if ( $key ) {
@@ -1218,7 +1226,7 @@ function ssm_business_finder_page() {
 	}
 	echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="max-width:760px;background:#fff;border:1px solid #dcdcde;padding:18px;margin:18px 0">';
 	wp_nonce_field( 'ssm_business_search' );
-	echo '<input type="hidden" name="action" value="ssm_business_search"><table class="form-table"><tr><th><label for="ssm-category">Business category</label></th><td><input id="ssm-category" name="category" class="regular-text" required placeholder="e.g. Yoga studio, Reiki, Holistic massage"></td></tr><tr><th><label for="ssm-location">Location</label></th><td><input id="ssm-location" name="location" class="regular-text" required placeholder="e.g. Galway, Ireland"></td></tr><tr><th>Source</th><td><label><input type="radio" name="source" value="osm"' . checked( 'osm', $c['finder_source'] ?? 'google', false ) . '> <strong>OpenStreetMap</strong> – free, no key needed</label><br><label><input type="radio" name="source" value="google"' . checked( 'osm' !== ( $c['finder_source'] ?? 'google' ), true, false ) . '> <strong>Google Maps</strong> – more businesses, needs an API key with billing (1,000 free requests a month)</label><p class="description">OpenStreetMap: use a town or county (e.g. "Kilkenny, Ireland") rather than a whole country. Listings get a small "© OpenStreetMap contributors" credit.</p></td></tr><tr><th><label for="ssm-google-key">Google Places API key</label></th><td><input id="ssm-google-key" type="password" name="google_api_key" class="regular-text" value="' . esc_attr( $c['google_api_key'] ?? '' ) . '" autocomplete="new-password"><p class="description">Only for the Google source. Requires Google Places API (New) enabled in a Google Cloud project with billing. The key is saved in WordPress settings.</p></td></tr><tr><th><label for="ssm-max">Number of results</label></th><td><input id="ssm-max" type="number" min="1" max="200" name="max_results" value="' . (int) ( $c['max_results'] ?? 60 ) . '"> <span class="description">Up to 200. Google gives at most 60 per category, so for more, enter several categories separated by commas (e.g. Yoga studio, Reiki, Holistic massage, Wellness centre).</span></td></tr><tr><th>Import</th><td><label><input type="checkbox" name="auto_import" value="1"' . checked( ! empty( $c['auto_import'] ), true, false ) . '> Import the results automatically (no review step)</label><br><label><input type="checkbox" name="auto_import_only_email" value="1"' . checked( ! empty( $c['auto_import_only_email'] ), true, false ) . '> Only import businesses with an email (off: import every open business)</label><p class="description">Closed businesses and listings already in the directory (same website, Google place or name) are always skipped.</p></td></tr></table><p><button class="button button-primary">Search businesses</button></p></form>';
+	echo '<input type="hidden" name="action" value="ssm_business_search"><table class="form-table"><tr><th><label for="ssm-category">Business category</label></th><td><input id="ssm-category" name="category" class="regular-text" required placeholder="e.g. Yoga studio, Reiki, Holistic massage"></td></tr><tr><th><label for="ssm-location">Location</label></th><td><input id="ssm-location" name="location" class="regular-text" required placeholder="e.g. Galway, Ireland"></td></tr><tr><th>Source</th><td><label><input type="radio" name="source" value="osm"' . checked( 'osm', $c['finder_source'] ?? 'google', false ) . '> <strong>OpenStreetMap</strong> – free, no key needed</label><br><label><input type="radio" name="source" value="serp"' . checked( 'serp', $c['finder_source'] ?? 'google', false ) . '> <strong>Google Maps via SerpApi</strong> – uses the SerpApi key from the events import' . ( function_exists( 'ssm_serp_key' ) && ssm_serp_key() ? ' (key saved' . ( function_exists( 'awd_gi_used' ) ? ', ' . (int) awd_gi_used() . ' searches used this month' : '' ) . ')' : ' (<strong>no key saved yet</strong>)' ) . '; 1 search = up to 20 places</label><br><label><input type="radio" name="source" value="google"' . checked( ! in_array( $c['finder_source'] ?? 'google', array( 'osm', 'serp' ), true ), true, false ) . '> <strong>Google Maps</strong> – more businesses, needs an API key with billing (1,000 free requests a month)</label><p class="description">OpenStreetMap: use a town or county (e.g. "Kilkenny, Ireland") rather than a whole country. Listings get a small "© OpenStreetMap contributors" credit.</p></td></tr><tr><th><label for="ssm-google-key">Google Places API key</label></th><td><input id="ssm-google-key" type="password" name="google_api_key" class="regular-text" value="' . esc_attr( $c['google_api_key'] ?? '' ) . '" autocomplete="new-password"><p class="description">Only for the Google source. Requires Google Places API (New) enabled in a Google Cloud project with billing. The key is saved in WordPress settings.</p></td></tr><tr><th><label for="ssm-max">Number of results</label></th><td><input id="ssm-max" type="number" min="1" max="200" name="max_results" value="' . (int) ( $c['max_results'] ?? 60 ) . '"> <span class="description">Up to 200. Google gives at most 60 per category, so for more, enter several categories separated by commas (e.g. Yoga studio, Reiki, Holistic massage, Wellness centre).</span></td></tr><tr><th>Import</th><td><label><input type="checkbox" name="auto_import" value="1"' . checked( ! empty( $c['auto_import'] ), true, false ) . '> Import the results automatically (no review step)</label><br><label><input type="checkbox" name="auto_import_only_email" value="1"' . checked( ! empty( $c['auto_import_only_email'] ), true, false ) . '> Only import businesses with an email (off: import every open business)</label><p class="description">Closed businesses and listings already in the directory (same website, Google place or name) are always skipped.</p></td></tr></table><p><button class="button button-primary">Search businesses</button></p></form>';
 	if ( $payload && ! empty( $payload['items'] ) ) {
 		echo '<h2>Search results (' . count( $payload['items'] ) . ')</h2><form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 		wp_nonce_field( 'ssm_business_import' );
@@ -1509,13 +1517,13 @@ add_action( 'wp_abilities_api_init', function () {
 				'import'          => array( 'type' => 'boolean', 'description' => 'Create listings from the results. Defaults to the "import automatically" setting.' ),
 				'only_with_email' => array( 'type' => 'boolean', 'default' => false, 'description' => 'Skip businesses without an email. Default false: import every open business.' ),
 				'max_results'     => array( 'type' => 'integer', 'default' => 60, 'minimum' => 1, 'maximum' => 200, 'description' => 'Up to 200. Google returns at most 60 per category; for more, pass several comma-separated categories.' ),
-				'source'          => array( 'type' => 'string', 'enum' => array( 'google', 'osm' ), 'description' => 'google (needs the saved API key) or osm (OpenStreetMap, free). Defaults to the source last used on the Find Businesses tab.' ),
+				'source'          => array( 'type' => 'string', 'enum' => array( 'google', 'osm', 'serp' ), 'description' => 'google (needs the saved API key) or osm (OpenStreetMap, free). Defaults to the source last used on the Find Businesses tab.' ),
 				'time_budget'     => array( 'type' => 'integer', 'default' => 35, 'description' => 'Seconds to spend checking websites (10-120). Businesses not checked in time are not imported and are counted as remaining: call again with the same input to continue (already imported ones are skipped).' ),
 			), 'required' => array( 'category', 'location' ) ),
 			'execute_callback'    => function ( $in ) {
 				$c      = ssm_claim_get();
 				$key    = (string) ( $c['google_api_key'] ?? '' );
-				$source = in_array( $in['source'] ?? '', array( 'google', 'osm' ), true ) ? $in['source'] : ( 'osm' === ( $c['finder_source'] ?? '' ) ? 'osm' : 'google' );
+				$source = in_array( $in['source'] ?? '', array( 'google', 'osm', 'serp' ), true ) ? $in['source'] : ( in_array( $c['finder_source'] ?? '', array( 'osm', 'serp' ), true ) ? $c['finder_source'] : 'google' );
 				if ( 'google' === $source && ! $key ) {
 					return new WP_Error( 'ssm_no_key', 'No Google Places API key saved. Add it on Settings → SmartSite Mail → Find Businesses.' );
 				}
