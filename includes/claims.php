@@ -26,6 +26,18 @@ function ssm_claim_post_type() {
 	return apply_filters( 'ssm_claim_post_type', 'awenly_practitioner' );
 }
 
+define( 'SSM_CLAIM_PITCH_OLD', 'The listing is free and always will be. If you claim it, you can add your own photos, services, prices and booking link, receive enquiries directly and share your events and workshops with the community.' );
+define( 'SSM_CLAIM_PITCH', "{site} is more than a directory: it works like a friendly social network for the holistic community. Members have their own profiles, send each other private messages, join and run groups, and share events, workshops and retreats with everyone. It is all free and always will be.\n\nWhen you claim your listing, you can add your photos, opening hours, prices per session, WhatsApp, a Zoom link for online sessions, an intro video and a booking link, get enquiries straight to your inbox, and start your own group for your clients." );
+
+// 1.4.1: saved messages that still use the old pitch paragraph get the new one.
+add_action( 'init', function () {
+	$o = get_option( SSM_CLAIM_OPT );
+	if ( is_array( $o ) && ! empty( $o['body'] ) && false !== strpos( $o['body'], SSM_CLAIM_PITCH_OLD ) ) {
+		$o['body'] = str_replace( SSM_CLAIM_PITCH_OLD, SSM_CLAIM_PITCH, $o['body'] );
+		update_option( SSM_CLAIM_OPT, $o, false );
+	}
+}, 5 );
+
 function ssm_claim_defaults() {
 	$site = get_bloginfo( 'name' );
 	return array(
@@ -33,7 +45,7 @@ function ssm_claim_defaults() {
 		'body'    => "Hello {business} team,\n\n"
 			. "We run {site}, a community for holistic practitioners, wellbeing centres and the people who look for them. We have added {business} to our free directory, using the information you publish about your business, so people looking for {category} in {location} can find you:\n\n"
 			. "{listing_url}\n\n"
-			. "The listing is free and always will be. If you claim it, you can add your own photos, services, prices and booking link, receive enquiries directly and share your events and workshops with the community.\n\n"
+			. SSM_CLAIM_PITCH . "\n\n"
 			. "To claim it, just reply to this email or use the button below.\n\n"
 			. "If you would rather not be listed, tell us here and we will remove it: {remove_url}\n\n"
 			. "Kind regards,\n{sender}",
