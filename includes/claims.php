@@ -856,6 +856,25 @@ function ssm_business_search_google( $query, $api_key, $max = 20, $opts = array(
 				break;
 			}
 			$message = isset( $data['error']['message'] ) ? $data['error']['message'] : 'Google Places API error (HTTP ' . $code . ').';
+			$why     = array();
+			foreach ( (array) ( $data['error']['details'] ?? array() ) as $det ) {
+				if ( ! empty( $det['reason'] ) ) {
+					$why[] = $det['reason'];
+				}
+				foreach ( (array) ( $det['metadata'] ?? array() ) as $mk => $mv ) {
+					if ( in_array( $mk, array( 'service', 'consumer', 'activationUrl', 'containerInfo' ), true ) ) {
+						$why[] = $mk . ': ' . $mv;
+					}
+				}
+				foreach ( (array) ( $det['links'] ?? array() ) as $ln ) {
+					if ( ! empty( $ln['url'] ) ) {
+						$why[] = $ln['url'];
+					}
+				}
+			}
+			if ( $why ) {
+				$message .= ' [' . implode( ' | ', array_unique( $why ) ) . ']';
+			}
 			return new WP_Error( 'ssm_google_api', $message );
 		}
 		$places = array_merge( $places, (array) ( $data['places'] ?? array() ) );
