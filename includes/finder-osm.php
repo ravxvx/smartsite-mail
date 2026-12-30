@@ -202,7 +202,6 @@ function ssm_business_search_osm( $category, $location, $max = 60, $opts = array
 			'osm'         => true,
 			'hours'       => sanitize_text_field( substr( (string) ( $t['opening_hours'] ?? '' ), 0, 80 ) ),
 			'phone'       => ! empty( $found['phone'] ) ? $found['phone'] : sanitize_text_field( (string) ( $t['phone'] ?? ( $t['contact:phone'] ?? '' ) ) ),
-			'wheelchair'  => in_array( $t['wheelchair'] ?? '', array( 'yes', 'limited' ), true ) ? $t['wheelchair'] : '',
 			'socials'     => array_filter( ( $found['socials'] ?? array() ) + array(
 				'facebook'  => ssm_osm_social( $t, 'facebook', 'https://www.facebook.com/' ),
 				'instagram' => ssm_osm_social( $t, 'instagram', 'https://www.instagram.com/' ),

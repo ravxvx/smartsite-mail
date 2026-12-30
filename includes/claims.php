@@ -1005,7 +1005,6 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 				'_ssm_google_place_id'    => sanitize_text_field( $item['place_id'] ?? '' ),
 				'_ssm_data_source'        => ! empty( $item['osm'] ) ? 'openstreetmap' : 'google',
 				'_awenly_hours'           => (string) ( $item['hours'] ?? '' ),
-				'_awenly_wheelchair'      => (string) ( $item['wheelchair'] ?? '' ),
 				'rank_math_title'         => $name . ' – ' . $item_cat . ' in ' . $town . ' %sep% %sitename%',
 				'rank_math_description'   => $name . ' offers ' . strtolower( $item_cat ) . ' in ' . $town . '. Details on ' . get_bloginfo( 'name' ) . '.',
 				'rank_math_focus_keyword' => strtolower( $item_cat ) . ' ' . $town,
@@ -1707,7 +1706,7 @@ add_action( 'admin_footer', function () {
 } );
 
 
-/** Social links (always: public business profiles), phone (only for business addresses), wheelchair access. */
+/** Social links (always: public business profiles) and phone (only for business addresses). */
 function ssm_business_save_extras( $id, $item ) {
 	foreach ( (array) ( $item['socials'] ?? array() ) as $net => $url ) {
 		$old = (string) get_post_meta( $id, '_awenly_' . $net, true );
@@ -1718,8 +1717,5 @@ function ssm_business_save_extras( $id, $item ) {
 	$phone = sanitize_text_field( (string) ( $item['phone'] ?? '' ) );
 	if ( $phone && 'generic' === ( $item['kind'] ?? '' ) && empty( $item['no_send'] ) && ! get_post_meta( $id, '_awenly_phone', true ) ) {
 		update_post_meta( $id, '_awenly_phone', $phone );
-	}
-	if ( ! empty( $item['wheelchair'] ) ) {
-		update_post_meta( $id, '_awenly_wheelchair', sanitize_key( $item['wheelchair'] ) );
 	}
 }
