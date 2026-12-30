@@ -55,10 +55,15 @@ function ssm_claim_defaults() {
 		// Plain GDPR Art. 14 notice for personal addresses in consent countries (no promotion).
 		'notice_subject' => '{business} is listed on ' . $site,
 		'notice_body'    => "Hello,\n\n"
-			. "We have listed {business} in the {site} directory of holistic practitioners, using the contact details you have published online:\n\n"
+			. "We are {site} ({home_url}), an online community and free directory of holistic practitioners, wellbeing centres, classes and events. Members can find practitioners, follow their events, join groups and send them messages.\n\n"
+			. "We have listed {business} in the directory under {category} in {location}, using the contact details you have published online, so that people looking for {category} near them can find you:\n"
 			. "{listing_url}\n\n"
-			. "You can update or claim the listing here: {claim_url}\n\n"
-			. "If you would prefer not to be listed, we will remove it straight away: {remove_url}\n\n"
+			. "It is up to you what happens next:\n"
+			. "- Keep it as it is: you do not need to do anything.\n"
+			. "- Claim it for free to edit it and add your own photos, prices, opening hours and booking link: {claim_url}\n"
+			. "- Remove it straight away: {remove_url}\n\n"
+			. "More about {site}: {about_url}\n\n"
+			. "We only show business details you have made public, on the basis of our legitimate interest in running the directory (GDPR Art. 6(1)(f)). You can ask us at any time what we hold, ask us to correct or delete it, or complain to your data protection authority. Just reply to this email ({reply}). We will not send you marketing emails unless you claim the listing or join.\n\n"
 			. "Kind regards,\n{sender}",
 	);
 }
@@ -258,6 +263,9 @@ function ssm_claim_render( $id ) {
 		'{category}'    => $cat,
 		'{location}'    => $loc,
 		'{sender}'      => $send,
+		'{home_url}'    => preg_replace( '#^https?://#', '', untrailingslashit( home_url() ) ),
+		'{about_url}'   => home_url( '/about/' ),
+		'{reply}'       => ssm_from_address(),
 	);
 	$notice  = ssm_claim_is_notice( $id );
 	$subject = strtr( $notice ? $c['notice_subject'] : $c['subject'], $map );
