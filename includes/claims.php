@@ -967,6 +967,7 @@ function ssm_business_import_items( $items, $category, $only_with_email = false 
 				'_awd_activity_posted'    => 'skipped-import',
 				'_ssm_google_place_id'    => sanitize_text_field( $item['place_id'] ?? '' ),
 				'_ssm_data_source'        => ! empty( $item['osm'] ) ? 'openstreetmap' : 'google',
+				'_awenly_hours'           => (string) ( $item['hours'] ?? '' ),
 				'rank_math_title'         => $name . ' – ' . $item_cat . ' in ' . $town . ' %sep% %sitename%',
 				'rank_math_description'   => $name . ' offers ' . strtolower( $item_cat ) . ' in ' . $town . '. Details on ' . get_bloginfo( 'name' ) . '.',
 				'rank_math_focus_keyword' => strtolower( $item_cat ) . ' ' . $town,

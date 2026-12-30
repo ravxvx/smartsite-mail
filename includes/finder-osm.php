@@ -200,6 +200,8 @@ function ssm_business_search_osm( $category, $location, $max = 60, $opts = array
 			'description' => $found['description'],
 			'no_send'     => ( $found['email'] && 'personal' === $found['kind'] && ssm_business_is_consent_country( $loc . ' ' . $location ) ),
 			'osm'         => true,
+			'hours'       => sanitize_text_field( substr( (string) ( $t['opening_hours'] ?? '' ), 0, 80 ) ),
+			'phone'       => sanitize_text_field( (string) ( $t['phone'] ?? ( $t['contact:phone'] ?? '' ) ) ),
 		);
 	}
 	return $items;
