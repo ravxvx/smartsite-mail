@@ -2,7 +2,7 @@
 /**
  * Plugin Name: SmartSite Mail Form
  * Description: Contact form, SMTP sending (Gmail app password or your own domain mailbox) and claim invitations for unclaimed directory listings. Shortcode: [smartsite_form]
- * Version: 1.6.1
+ * Version: 1.6.2
  * Author: SmartSite
  * Author URI: https://smartsite.ie
  * License: GPL-2.0-or-later
@@ -13,7 +13,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SSM_VERSION', '1.6.1' );
+define( 'SSM_VERSION', '1.6.2' );
 define( 'SSM_OPT', 'ssm_settings' );
 define( 'SSM_LOG', 'ssm_messages' );
 
@@ -87,6 +87,7 @@ require_once __DIR__ . '/includes/claims.php';
 require_once __DIR__ . '/includes/claim-auto.php';
 require_once __DIR__ . '/includes/finder-osm.php';
 require_once __DIR__ . '/includes/finder-serp.php';
+require_once __DIR__ . '/includes/claim-bulk.php';
 
 /* ------------------------------------------------------------------ *
  * SMTP: hook PHPMailer
