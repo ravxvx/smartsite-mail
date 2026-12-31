@@ -65,7 +65,7 @@ function ssm_bulk_find_query( $count = false ) {
 	$q = new WP_Query( array(
 		'post_type'      => ssm_claim_post_type(),
 		'post_status'    => 'publish',
-		'posts_per_page' => $count ? 1 : 4,
+		'posts_per_page' => $count ? 1 : 8,
 		'fields'         => 'ids',
 		'orderby'        => 'ID',
 		'order'          => 'DESC',
@@ -82,7 +82,12 @@ function ssm_bulk_find_query( $count = false ) {
 
 add_action( 'wp_ajax_ssm_claim_bulk_find', function () {
 	ssm_bulk_check();
-	$deadline = time() + 22;
+	wp_send_json_success( ssm_bulk_find_step( 22 ) );
+} );
+
+/** One batch of "find missing emails"; also used by the claim-find-emails ability. */
+function ssm_bulk_find_step( $budget = 22 ) {
+	$deadline = time() + max( 5, min( 50, (int) $budget ) );
 	$lines    = array();
 	$found    = 0;
 	foreach ( ssm_bulk_find_query() as $id ) {
@@ -103,18 +108,20 @@ add_action( 'wp_ajax_ssm_claim_bulk_find', function () {
 		$loc      = (string) get_post_meta( $id, '_awenly_location', true );
 		$personal = 'generic' !== ( $f['kind'] ?? '' );
 		$note     = 'Found on business website ' . ( $f['source'] ?? $site );
-		if ( $personal && function_exists( 'ssm_business_is_consent_country' ) && ssm_business_is_consent_country( $loc ) ) {
+		if ( 'other' === ( $f['kind'] ?? '' ) ) {
+			$note = 'CHECK: address on another domain | ' . $note;
+		} elseif ( $personal && function_exists( 'ssm_business_is_consent_country' ) && ssm_business_is_consent_country( $loc ) ) {
 			$note = 'PERSONAL-NO-SEND | ' . $note;
 		}
 		$r = ssm_claim_set_email( $id, $f['email'], $note );
 		if ( ! is_wp_error( $r ) ) {
 			$found++;
-			$lines[] = '✓ ' . $name . ': ' . $f['email'] . ( 0 === strpos( $note, 'PERSONAL' ) ? ' (personal – plain notice only)' : '' );
+			$lines[] = '✓ ' . $name . ': ' . $f['email'] . ( 0 === strpos( $note, 'PERSONAL' ) ? ' (personal – plain notice only)' : ( 0 === strpos( $note, 'CHECK' ) ? ' (other domain – check before sending)' : '' ) );
 		}
 	}
 	$remaining = ssm_bulk_find_query( true );
-	wp_send_json_success( array( 'done' => ! $remaining, 'found' => $found, 'lines' => $lines, 'remaining' => $remaining ) );
-} );
+	return array( 'done' => ! $remaining, 'found' => $found, 'lines' => $lines, 'remaining' => $remaining );
+}
 
 add_action( 'admin_footer', function () {
 	if ( 'ssm-claims' !== ( $_GET['page'] ?? '' ) ) { // phpcs:ignore
@@ -164,3 +171,140 @@ add_action( 'admin_footer', function () {
 	</script>
 	<?php
 } );
+
+/* ------------------------------------------------------------------ *
+ * 1.6.5: find websites for listings with no website and no email,
+ * via SerpApi Google Maps (1 search per listing, each listing once).
+ * ------------------------------------------------------------------ */
+function ssm_bulk_site_query( $count = false ) {
+	$q = new WP_Query( array(
+		'post_type'      => ssm_claim_post_type(),
+		'post_status'    => 'publish',
+		'posts_per_page' => $count ? 1 : 6,
+		'fields'         => 'ids',
+		'orderby'        => 'ID',
+		'order'          => 'DESC',
+		'no_found_rows'  => ! $count,
+		'meta_query'     => array( // phpcs:ignore
+			array( 'key' => '_awd_unclaimed', 'compare' => 'EXISTS' ),
+			array( 'key' => '_ssm_claim_email', 'compare' => 'NOT EXISTS' ),
+			array( 'key' => '_ssm_site_looked_up', 'compare' => 'NOT EXISTS' ),
+			array(
+				'relation' => 'OR',
+				array( 'key' => '_awenly_website', 'compare' => 'NOT EXISTS' ),
+				array( 'key' => '_awenly_website', 'value' => '' ),
+			),
+		),
+	) );
+	return $count ? (int) $q->found_posts : $q->posts;
+}
+
+function ssm_bulk_name_key( $s ) {
+	$s = strtolower( remove_accents( html_entity_decode( (string) $s, ENT_QUOTES ) ) );
+	$s = preg_replace( '/\b(the|and|ltd|limited|clinic|centre|center|studio|studios|cic)\b/', ' ', $s );
+	return trim( preg_replace( '/[^a-z0-9]+/', ' ', $s ) );
+}
+
+function ssm_bulk_same_business( $a, $b ) {
+	$a = ssm_bulk_name_key( $a );
+	$b = ssm_bulk_name_key( $b );
+	if ( '' === $a || '' === $b ) {
+		return false;
+	}
+	if ( false !== strpos( $a, $b ) || false !== strpos( $b, $a ) ) {
+		return true;
+	}
+	similar_text( $a, $b, $pct );
+	return $pct >= 70;
+}
+
+function ssm_bulk_site_step( $budget = 15 ) {
+	$key = function_exists( 'ssm_serp_key' ) ? ssm_serp_key() : '';
+	if ( ! $key ) {
+		return array( 'done' => true, 'found' => 0, 'lines' => array( '✗ No SerpApi key saved (Events → Google events import).' ), 'remaining' => ssm_bulk_site_query( true ) );
+	}
+	$deadline = time() + max( 5, min( 50, (int) $budget ) );
+	$lines    = array();
+	$found    = 0;
+	foreach ( ssm_bulk_site_query() as $id ) {
+		if ( time() >= $deadline ) {
+			break;
+		}
+		$name = html_entity_decode( get_the_title( $id ), ENT_QUOTES );
+		$loc  = (string) get_post_meta( $id, '_awenly_location', true );
+		$res  = wp_remote_get( add_query_arg( array_map( 'rawurlencode', array( 'engine' => 'google_maps', 'type' => 'search', 'q' => $name . ', ' . $loc, 'hl' => 'en', 'api_key' => $key ) ), 'https://serpapi.com/search.json' ), array( 'timeout' => 25 ) );
+		if ( function_exists( 'awd_gi_count' ) ) {
+			awd_gi_count( 1 );
+		}
+		update_post_meta( $id, '_ssm_site_looked_up', time() );
+		if ( is_wp_error( $res ) ) {
+			$lines[] = '– ' . $name . ': search failed (' . $res->get_error_message() . ')';
+			continue;
+		}
+		$data = json_decode( wp_remote_retrieve_body( $res ), true );
+		if ( ! empty( $data['error'] ) && false === stripos( $data['error'], "hasn't returned any results" ) ) {
+			delete_post_meta( $id, '_ssm_site_looked_up' );
+			return array( 'done' => true, 'found' => $found, 'lines' => array_merge( $lines, array( '✗ SerpApi: ' . $data['error'] ) ), 'remaining' => ssm_bulk_site_query( true ) );
+		}
+		$cands = array();
+		if ( ! empty( $data['place_results'] ) ) {
+			$cands[] = $data['place_results'];
+		}
+		$cands = array_merge( $cands, array_slice( (array) ( $data['local_results'] ?? array() ), 0, 5 ) );
+		$hit   = null;
+		foreach ( $cands as $c ) {
+			if ( ! empty( $c['title'] ) && ssm_bulk_same_business( $name, $c['title'] ) ) {
+				$hit = $c;
+				break;
+			}
+		}
+		if ( ! $hit || empty( $hit['website'] ) ) {
+			$lines[] = '– ' . $name . ': ' . ( $hit ? 'found on Google, but no website' : 'not found on Google Maps' );
+			continue;
+		}
+		$site = esc_url_raw( $hit['website'] );
+		update_post_meta( $id, '_awenly_website', $site );
+		delete_post_meta( $id, '_ssm_email_checked' );
+		$found++;
+		$lines[] = '✓ ' . $name . ': ' . $site;
+	}
+	$remaining = ssm_bulk_site_query( true );
+	return array( 'done' => ! $remaining, 'found' => $found, 'lines' => $lines, 'remaining' => $remaining );
+}
+
+add_action( 'wp_ajax_ssm_claim_bulk_sites', function () {
+	ssm_bulk_check();
+	wp_send_json_success( ssm_bulk_site_step( 20 ) );
+} );
+
+add_action( 'admin_footer', function () {
+	if ( 'ssm-claims' !== ( $_GET['page'] ?? '' ) ) { // phpcs:ignore
+		return;
+	}
+	$n = ssm_bulk_site_query( true );
+	?>
+	<script>
+	(function () {
+		var box = document.getElementById('ssm-bulk'); if (!box) { return; }
+		var p = document.createElement('p'); p.style.margin = '8px 0';
+		p.innerHTML = '<button type="button" class="button" id="ssm-bulk-sites"<?php echo $n ? '' : ' disabled'; ?>>Find websites via SerpApi (<?php echo (int) $n; ?> listings without a website)</button> <span class="description">1 SerpApi search per listing; then run "Find missing emails".</span>';
+		box.insertBefore(p, document.getElementById('ssm-bulk-log'));
+		document.getElementById('ssm-bulk-sites').addEventListener('click', function () {
+			var btn = this, log = document.getElementById('ssm-bulk-log'), nonce = <?php echo wp_json_encode( wp_create_nonce( 'ssm_claim_bulk' ) ); ?>, total = 0;
+			btn.disabled = true;
+			function say(t) { log.style.display = 'block'; log.textContent += t + '\n'; log.scrollTop = log.scrollHeight; }
+			(function step() {
+				var fd = new FormData(); fd.append('action', 'ssm_claim_bulk_sites'); fd.append('nonce', nonce);
+				fetch(ajaxurl, { method: 'POST', body: fd, credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (j) {
+					if (!j.success) { say('✗ ' + j.data); btn.disabled = false; return; }
+					(j.data.lines || []).forEach(say); total += j.data.found || 0;
+					say('… websites found so far: ' + total + ', remaining: ' + j.data.remaining);
+					if (j.data.done) { say('■ Finished. Now click "Find missing emails".'); return; }
+					setTimeout(step, 800);
+				}).catch(function () { say('✗ connection problem – click again to continue.'); btn.disabled = false; });
+			})();
+		});
+	})();
+	</script>
+	<?php
+}, 20 );

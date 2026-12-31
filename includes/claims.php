@@ -756,6 +756,11 @@ function ssm_business_find_email( $url, $deadline = 0, $business_name = '' ) {
 			break; // A generic address on the business's own domain: good enough.
 		}
 	}
+	foreach ( array_keys( (array) $best ) as $bk ) {
+		if ( preg_match( '/@([a-z0-9-]+\.)*(sentry\.io|wixpress\.com|sentry-next\.wixpress\.com|example\.com|domain\.com|email\.com)$/i', $bk ) || preg_match( '/^[0-9a-f]{24,}@/i', $bk ) ) {
+			unset( $best[ $bk ] );
+		}
+	}
 	if ( ! $best ) {
 		$none['description'] = $description;
 		$none['socials']     = isset( $socials ) ? $socials : array();
@@ -1445,6 +1450,20 @@ add_action( 'wp_abilities_api_init', function () {
 					$out[] = array( 'id' => absint( $it['id'] ?? 0 ), 'ok' => ! is_wp_error( $r ), 'error' => is_wp_error( $r ) ? $r->get_error_message() : '' );
 				}
 				return array( 'results' => $out );
+			},
+			'permission_callback' => $perm,
+			'meta'                => $meta( false ),
+		) );
+		wp_register_ability( 'smartsite-mail/claim-find-emails', array(
+			'label'               => 'Claim invitations: find missing emails',
+			'description'         => 'Checks the websites of unclaimed listings that have no email yet (each website once) and saves the contact email found there, with the usual consent notes (personal addresses in consent countries get PERSONAL-NO-SEND = plain notice). Sends nothing. Call again while remaining > 0.',
+			'category'            => 'smartsite-mail',
+			'input_schema'        => array( 'type' => 'object', 'properties' => array(
+				'time_budget' => array( 'type' => 'integer', 'default' => 35, 'minimum' => 5, 'maximum' => 50 ),
+				'mode'        => array( 'type' => 'string', 'enum' => array( 'emails', 'websites' ), 'default' => 'emails', 'description' => 'emails: check saved websites for an email. websites: find websites for listings without one via SerpApi Google Maps (1 search each).' ),
+			) ),
+			'execute_callback'    => function ( $in ) {
+				return 'websites' === ( $in['mode'] ?? '' ) ? ssm_bulk_site_step( (int) ( $in['time_budget'] ?? 15 ) ) : ssm_bulk_find_step( (int) ( $in['time_budget'] ?? 35 ) );
 			},
 			'permission_callback' => $perm,
 			'meta'                => $meta( false ),
